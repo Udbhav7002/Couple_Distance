@@ -1,0 +1,27 @@
+---
+name: Feature Request
+description: Propose a new capability or UX enhancement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Is your request related to an existing problem?
+      description: Provide context on why this improvement is needed
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe your proposed feature or change
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any alternative ideas or solutions you have evaluated
+    validations:
+      required: false
