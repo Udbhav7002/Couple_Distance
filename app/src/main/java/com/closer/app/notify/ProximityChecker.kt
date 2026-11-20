@@ -11,10 +11,13 @@ object ProximityChecker {
     private const val KEY = "was_nearby"
 
     suspend fun check(c: AppContainer, state: com.closer.app.data.CoupleState?, snap: com.closer.app.data.WidgetSnapshot) {
-        if (state == null || snap.distanceM == null) return
         val prefs = c.appContext.getSharedPreferences("closer_state", Context.MODE_PRIVATE)
+        if (state == null || snap.distanceM == null) {
+            prefs.edit().putBoolean(KEY, false).apply()
+            return
+        }
         val was = prefs.getBoolean(KEY, false)
-        val isNear = snap.nearby
+        val isNear = snap.nearby && !snap.paused
 
         if (isNear && !was) {
             val alertsOn = c.settings.nearAlerts.first()

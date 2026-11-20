@@ -1,10 +1,16 @@
 package com.closer.app.location
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.BatteryManager
 import android.os.IBinder
 import android.os.Looper
+import androidx.annotation.RequiresPermission
+import androidx.core.app.ActivityCompat
 import com.closer.app.data.GeoPoint
 import com.closer.app.data.LocationSample
 import com.closer.app.di.Locator
@@ -46,6 +52,10 @@ class LiveModeService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (!LocationEngine.hasPermission(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val container = Locator.init(this)
         startForeground(Notifier.ID_LIVE, container.notifier.live(partnerInitialForNotification()))
         startTracking()
@@ -55,7 +65,23 @@ class LiveModeService : Service() {
     private fun partnerInitialForNotification(): String =
         Locator.container.snapshots.load().partnerInitial.ifBlank { "your partner" }
 
+    @SuppressLint("MissingPermission")
     private fun startTracking() {
+        if (!LocationEngine.hasPermission(this)) {
+            stopSelf()
+            return
+        }
+
+        // Clean up previous callback to prevent listener leaks across multiple starts
+        activeCallback?.let { previous ->
+            try {
+                client.removeLocationUpdates(previous)
+            } catch (_: SecurityException) {
+                // Ignored
+            }
+        }
+        activeCallback = null
+
         val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 3_000L)
             .setMinUpdateIntervalMillis(1_000L)
             .setMinUpdateDistanceMeters(0f)
@@ -64,10 +90,16 @@ class LiveModeService : Service() {
         val callback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
                 val loc = result.lastLocation ?: return
+                val bm = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                val batteryPct = runCatching {
+                    val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                    if (pct != null && pct in 0..100) pct else null
+                }.getOrNull()
                 val sample = LocationSample(
                     point = GeoPoint(loc.latitude, loc.longitude),
                     accuracyM = loc.accuracy,
                     timestampMs = loc.time,
+                    batteryPct = batteryPct,
                 )
                 val now = System.currentTimeMillis()
                 val moved = lastPushed == null ||
@@ -80,7 +112,11 @@ class LiveModeService : Service() {
             }
         }
         activeCallback = callback
-        client.requestLocationUpdates(request, callback, Looper.getMainLooper())
+        try {
+            client.requestLocationUpdates(request, callback, Looper.getMainLooper())
+        } catch (_: SecurityException) {
+            stopSelf()
+        }
     }
 
     override fun onDestroy() {

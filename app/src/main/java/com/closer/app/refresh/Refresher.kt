@@ -57,7 +57,16 @@ object Refresher {
         val state = fetchState(c, p)
 
         val liveMode = isLive ?: (c.settings.mode.first() == com.closer.app.data.ShareMode.LIVE)
-        val snap = WidgetMapper.fromState(state, isLive = liveMode)
+        val snap = if (state != null) {
+            WidgetMapper.fromState(state, isLive = liveMode)
+        } else {
+            val cached = c.snapshots.load()
+            if (cached.paired) {
+                cached.copy(refreshing = false, isLive = liveMode)
+            } else {
+                WidgetMapper.fromState(null, isLive = liveMode)
+            }
+        }
         c.snapshots.save(snap)
         WidgetUpdater.renderAll(context)
         ProximityChecker.check(c, state, snap)

@@ -77,7 +77,7 @@ class FirebaseBackend : Backend {
 
         writeMember(doc.id, uid, me.name, me.colorIndex, sharingOn = true)
         val radius = doc.getLong("radiusM")?.toInt() ?: 200
-        val partnerUid = (doc.get("members") as? List<*>)?.filterIsInstance<String>()?.firstOrNull() ?: ""
+        val partnerUid = (doc.get("members") as? List<*>)?.filterIsInstance<String>()?.firstOrNull { it != uid } ?: ""
         val partner = memberProfile(doc.id, partnerUid)
         return CoupleState(doc.id, code, radius, myProfile(doc.id, uid, me.name, me.colorIndex), partner)
     }
@@ -187,9 +187,13 @@ class FirebaseBackend : Backend {
         sharingOn = getBoolean("sharingOn") ?: true,
         lastLocation = (get("loc") as? Map<*, *>)?.let { loc ->
             LocationSample(
-                point = GeoPoint(loc["lat"] as Double, loc["lng"] as Double),
-                accuracyM = (loc["acc"] as? Double ?: 20.0).toFloat(),
-                timestampMs = loc["ts"] as Long,
+                point = GeoPoint(
+                    (loc["lat"] as? Number)?.toDouble() ?: 0.0,
+                    (loc["lng"] as? Number)?.toDouble() ?: 0.0,
+                ),
+                accuracyM = ((loc["acc"] as? Number)?.toDouble() ?: 20.0).toFloat(),
+                timestampMs = (loc["ts"] as? Number)?.toLong() ?: 0L,
+                batteryPct = (loc["bat"] as? Number)?.toInt(),
             )
         },
     )

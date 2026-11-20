@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -32,6 +33,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     val onboarded: StateFlow<Boolean> =
         c.settings.onboarded.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val pairing: StateFlow<Pairing?> =
+        c.settings.pairing.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val hasPairing: StateFlow<Boolean?> =
+        c.settings.pairing.map { it != null }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val couple: StateFlow<CoupleState?> =
@@ -76,31 +83,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun createCouple(name: String, colorIndex: Int, onDone: () -> Unit) = viewModelScope.launch {
-        runCatching {
-            val uid = c.backend.ensureAuth()
-            val state = c.backend.createCouple(MemberInit(name, colorIndex))
-            c.settings.setProfile(name, colorIndex)
-            c.settings.setPairing(Pairing(state.coupleId, state.code, uid))
-            c.settings.setOnboarded()
-            Refresher.refresh(context)
-        }.onSuccess { onDone() }
-            .onFailure { lastError.value = it.message ?: "Could not create the couple" }
-    }
-
-    fun joinCouple(code: String, name: String, colorIndex: Int, onDone: () -> Unit) =
-        viewModelScope.launch {
+        try {
             runCatching {
                 val uid = c.backend.ensureAuth()
-                val state = c.backend.joinCouple(code, MemberInit(name, colorIndex))
+                val state = c.backend.createCouple(MemberInit(name, colorIndex))
                 c.settings.setProfile(name, colorIndex)
                 c.settings.setPairing(Pairing(state.coupleId, state.code, uid))
                 c.settings.setOnboarded()
                 Refresher.refresh(context)
-            }.onSuccess { onDone() }
-                .onFailure {
+            }.onFailure { lastError.value = it.message ?: "Could not create the couple" }
+        } finally {
+            onDone()
+        }
+    }
+
+    fun joinCouple(code: String, name: String, colorIndex: Int, onDone: () -> Unit) =
+        viewModelScope.launch {
+            try {
+                runCatching {
+                    val uid = c.backend.ensureAuth()
+                    val state = c.backend.joinCouple(code, MemberInit(name, colorIndex))
+                    c.settings.setProfile(name, colorIndex)
+                    c.settings.setPairing(Pairing(state.coupleId, state.code, uid))
+                    c.settings.setOnboarded()
+                    Refresher.refresh(context)
+                }.onFailure {
                     lastError.value =
                         if (it is PairingException) it.message else (it.message ?: "Could not join")
                 }
+            } finally {
+                onDone()
+            }
         }
 
     fun refresh() = viewModelScope.launch {
@@ -147,7 +160,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun unpair() = viewModelScope.launch {
+        LiveModeService.stop(context)
         c.settings.setPairing(null)
+        c.settings.setOnboarded(false)
         c.snapshots.save(WidgetSnapshot())
         WidgetUpdater.renderAll(context)
     }

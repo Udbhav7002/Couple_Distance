@@ -27,6 +27,7 @@ class SnapshotStore(context: Context) {
         put("partnerInitial", s.partnerInitial)
         put("partnerColor", s.partnerColorIndex)
         s.distanceM?.let { put("distanceM", it) }
+        s.myAccuracyM?.let { put("myAccuracyM", it.toDouble()) }
         s.myUpdatedAtMs?.let { put("myAt", it) }
         s.partnerUpdatedAtMs?.let { put("partnerAt", it) }
         put("nearby", s.nearby)
@@ -43,6 +44,7 @@ class SnapshotStore(context: Context) {
         partnerInitial = j.optString("partnerInitial", "?"),
         partnerColorIndex = j.optInt("partnerColor", 5),
         distanceM = if (j.has("distanceM")) j.getDouble("distanceM") else null,
+        myAccuracyM = if (j.has("myAccuracyM")) j.getDouble("myAccuracyM").toFloat() else null,
         myUpdatedAtMs = if (j.has("myAt")) j.getLong("myAt") else null,
         partnerUpdatedAtMs = if (j.has("partnerAt")) j.getLong("partnerAt") else null,
         nearby = j.optBoolean("nearby", false),

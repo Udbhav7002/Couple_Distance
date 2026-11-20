@@ -30,7 +30,6 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
@@ -89,6 +88,7 @@ private val RADIUS_OPTIONS = listOf(100, 200, 500)
 @Composable
 fun HomeScreen(vm: AppViewModel) {
     val couple by vm.couple.collectAsState()
+    val hasPairing by vm.hasPairing.collectAsState()
     val refreshing by vm.refreshing.collectAsState()
     val mode by vm.mode.collectAsState()
     val error by vm.lastError.collectAsState()
@@ -166,8 +166,10 @@ fun HomeScreen(vm: AppViewModel) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     val state = couple
-                    if (state == null) {
+                    if (hasPairing == false) {
                         NotPairedCard(vm)
+                    } else if (state == null) {
+                        ConnectingCard(vm)
                     } else {
                         val partner = state.partner
                         if (partner == null) WaitingCard(state, vm)
@@ -181,6 +183,49 @@ fun HomeScreen(vm: AppViewModel) {
 
     if (showSettings) {
         SettingsSheet(vm) { showSettings = false }
+    }
+}
+
+@Composable
+private fun ConnectingCard(vm: AppViewModel) {
+    val context = LocalContext.current
+    val cached = remember { com.closer.app.data.SnapshotStore(context).load() }
+    val myInitial = if (cached.paired) cached.myInitial else "…"
+    val partnerInitial = if (cached.paired) cached.partnerInitial else "…"
+    val distanceText = if (cached.paired && cached.distanceM != null) {
+        com.closer.app.location.DistanceMath.formatDistance(cached.distanceM)
+    } else "connecting…"
+
+    Spacer(Modifier.height(40.dp))
+    SpectaclesVisual(
+        myInitial = myInitial, partnerInitial = partnerInitial,
+        myColorIndex = cached.myColorIndex, partnerColorIndex = cached.partnerColorIndex,
+        distanceText = distanceText, nearby = cached.nearby, refreshing = true,
+        modifier = Modifier.fillMaxWidth().height(120.dp),
+    )
+    Spacer(Modifier.height(28.dp))
+    FrostedCard(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            "Connecting to Partner…",
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Updating live distance. If you are offline, cached coordinates are preserved.",
+            textAlign = TextAlign.Center,
+            color = Color(0xFFBAC5D5),
+            fontSize = 14.sp,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(20.dp))
+        GlowButton(
+            text = "Retry Refresh",
+            onClick = { vm.refresh() },
+        )
     }
 }
 

@@ -20,13 +20,20 @@ android {
     // Release signing (personal keystore, generated locally)
     val keystoreProps = Properties()
     val keystoreFile = rootProject.file("keystore.properties")
-    val signing = if (keystoreFile.exists()) {
+    val hasKeystore = keystoreFile.exists() && runCatching {
         keystoreFile.inputStream().use { keystoreProps.load(it) }
+        keystoreProps.getProperty("storeFile") != null &&
+            keystoreProps.getProperty("storePassword") != null &&
+            keystoreProps.getProperty("keyAlias") != null &&
+            keystoreProps.getProperty("keyPassword") != null
+    }.getOrDefault(false)
+
+    val closerSigning = if (hasKeystore) {
         signingConfigs.create("closer") {
-            storeFile = rootProject.file(keystoreProps["storeFile"] as String)
-            storePassword = keystoreProps["storePassword"] as String
-            keyAlias = keystoreProps["keyAlias"] as String
-            keyPassword = keystoreProps["keyPassword"] as String
+            storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
+            storePassword = keystoreProps.getProperty("storePassword")
+            keyAlias = keystoreProps.getProperty("keyAlias")
+            keyPassword = keystoreProps.getProperty("keyPassword")
         }
     } else null
 
@@ -43,15 +50,16 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signing?.let { signingConfig = it }
+            signingConfig = closerSigning ?: signingConfigs.getByName("debug")
         }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = false
     }
     buildFeatures {
         compose = true
@@ -101,4 +109,10 @@ dependencies {
     testImplementation("org.json:json:20240303")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     testImplementation("org.robolectric:robolectric:4.14.1")
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
 }

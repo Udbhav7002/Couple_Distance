@@ -13,27 +13,31 @@ import com.google.firebase.FirebaseApp
 /**
  * Deliberately tiny manual DI — one container, one locator, no framework.
  */
-class AppContainer(context: Context) {
+class AppContainer(
+    context: Context,
+    val backend: Backend =
+        if (FirebaseApp.getApps(context.applicationContext).isNotEmpty()) FirebaseBackend()
+        else LiveRelayBackend(context.applicationContext),
+) {
     val appContext: Context = context.applicationContext
     val settings = SettingsStore(appContext)
     val snapshots = SnapshotStore(appContext)
     val locationEngine = LocationEngine(appContext)
     val notifier = Notifier(appContext)
 
-    /** Firebase when configured (google-services.json present), live relay backend otherwise. */
-    val backend: Backend =
-        if (FirebaseApp.getApps(appContext).isNotEmpty()) FirebaseBackend()
-        else LiveRelayBackend(appContext)
-
     val usingFirebase: Boolean get() = backend is FirebaseBackend
 }
 
 object Locator {
     lateinit var container: AppContainer
-        private set
+        internal set
 
     fun init(context: Context): AppContainer {
         if (!::container.isInitialized) container = AppContainer(context)
         return container
+    }
+
+    fun setForTesting(c: AppContainer) {
+        container = c
     }
 }

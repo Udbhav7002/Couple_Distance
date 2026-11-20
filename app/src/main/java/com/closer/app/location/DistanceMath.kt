@@ -22,7 +22,7 @@ object DistanceMath {
         val lat1 = Math.toRadians(a.lat)
         val lat2 = Math.toRadians(b.lat)
         val h = sin(dLat / 2).pow(2) + cos(lat1) * cos(lat2) * sin(dLng / 2).pow(2)
-        return 2 * EARTH_RADIUS_M * asin(sqrt(h))
+        return 2 * EARTH_RADIUS_M * asin(sqrt(h.coerceIn(0.0, 1.0)))
     }
 
     /** Initial bearing from a to b, in degrees 0..360 (0 = north). */
@@ -56,11 +56,14 @@ object DistanceMath {
      *  < 10 km  -> km, 1 decimal ("3.4 km")
      *  >= 10 km -> km           ("26 km")
      */
-    fun formatDistance(meters: Double): String = when {
-        meters < 1.0 -> "${(meters * 100).roundToInt()} cm"
-        meters < 1000.0 -> "${meters.roundToInt()} m"
-        meters < 10_000.0 -> String.format(Locale.US, "%.1f km", meters / 1000.0)
-        else -> "${(meters / 1000.0).roundToInt()} km"
+    fun formatDistance(meters: Double): String {
+        if (meters.isNaN() || meters.isInfinite() || meters < 0.0) return "—"
+        return when {
+            meters < 1.0 -> "${(meters * 100).roundToInt()} cm"
+            meters < 1000.0 -> "${meters.roundToInt()} m"
+            meters < 10_000.0 -> String.format(Locale.US, "%.1f km", meters / 1000.0)
+            else -> "${(meters / 1000.0).roundToInt()} km"
+        }
     }
 
     /** "just now", "2m ago", "3h ago", "5d ago" */

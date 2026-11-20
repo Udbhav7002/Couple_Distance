@@ -1,38 +1,61 @@
 # Closer 💞
 
-[![Latest Release](https://img.shields.io/github/v/release/Udbhav7002/Couple_Distance?color=%23FF6B81&label=Download%20APK&logo=android)](https://github.com/Udbhav7002/Couple_Distance/releases/latest)
+> A private, battery-friendly Android couple proximity app featuring live spectacles home-screen widgets that show real-time distance between partners.
 
-**How far apart are the two of you, right now?**
+[![Latest Release](https://img.shields.io/github/v/release/Udbhav7002/Couple_Distance?color=%23FF6B81&label=Download%20APK&logo=android)](https://github.com/Udbhav7002/Couple_Distance/releases/latest)
+[![Android CI](https://github.com/Udbhav7002/Couple_Distance/actions/workflows/ci.yml/badge.svg)](https://github.com/Udbhav7002/Couple_Distance/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+<p align="center">
+  <img src="assets/demo.gif" alt="Closer Spectacles Widget Demo" width="600"/>
+</p>
 
 [**📥 Download Latest APK (v1.3.1)**](https://github.com/Udbhav7002/Couple_Distance/releases/latest/download/Closer-v1.3.1.apk)
 
-A couple's proximity app for Android. Two gradient lenses on your home screen — your initials and
-your partner's — joined by a bridge line with the live distance sitting on it like a bead, shaped
-like a pair of spectacles. Frosted, translucent, battery-friendly. When you cross within reach
-(100/200/500 m — your choice), you both get a gentle nudge to meet up.
+Two frosted lenses on your Android home screen — your initials and your partner's — joined by a bridge line with the live distance sitting on it like a bead, shaped like a pair of spectacles. Battery-friendly, private, and zero cloud lock-in. When you cross within range (100 m / 200 m / 500 m), you both get a gentle nudge to meet up.
+
+---
+
+## ⚡ Quick Install (One Command)
+
+### Via ADB (Direct Download & Install)
+```bash
+curl -sL https://github.com/Udbhav7002/Couple_Distance/releases/latest/download/Closer-v1.3.1.apk -o closer.apk && adb install -r closer.apk
+```
+
+### From Source (Developer Install)
+```bash
+./gradlew installDebug
+```
+
+---
+
+## 🌐 Instant Live Pairing Demo
+
+Closer includes an instant out-of-the-box live pairing relay. No cloud account or Firebase setup is needed to test:
+1. Install the app on two devices (or one device and an emulator).
+2. Device 1: Enter your name and tap **Create our couple**. Share the 6-character code.
+3. Device 2: Enter your name, select **Join**, and enter the code.
+4. Add the **Spectacles** widget to your launcher home screen!
 
 ---
 
 ## Features
 
-- **Multi-size spectacles widgets** (selectable sizes: 1×2, 2×3, 1×3, and 4×3 with translucent glass styling)
+- **Multi-size spectacles widgets** (selectable sizes: 1×2, 2×3, 1×3, and 4×3 with frosted glass styling)
   - States: **Live ⚡** · **Connected** · **Nearby 💞** (rose glow) · **Paused** · **Last seen**
   - Distance formatting: `87 cm` under a metre · `420 m` · `3.4 km` · `26 km`
-- **Eco mode (default)** — no persistent service: refresh on tap, on app open, every 15 min
-  (WorkManager), plus passive location hints. ~zero battery.
-- **Live mode (toggle)** — a quiet foreground service keeps your side fresh while you move
-  (≥50 m or 90 s), so your partner's widget is always current.
-- **Nearby alerts** — edge-triggered notification when you enter the radius (no spam),
-  with quiet hours presets (Off / Night 23–7 / Late 22–8).
-- **Privacy** — location is visible to *exactly* the two of you (Firestore rules + anonymous
-  auth), only the latest point is stored (no history), one-tap pause sharing.
-- **Live Relay Backend** — out-of-the-box live partner pairing and real-time SSE sync
-  between two devices using a 6-character connection code, without requiring third-party cloud configuration.
+- **Eco mode (default)** — no persistent background service: refresh on tap, on app open, every 15 min (WorkManager), plus passive location hints. ~zero battery consumption.
+- **Live mode (toggle)** — a quiet foreground service keeps your side fresh while moving (≥50 m or 90 s), so your partner's widget stays current.
+- **Nearby alerts** — edge-triggered notification when entering proximity radius, with quiet hours presets (Off / Night 23–7 / Late 22–8).
+- **Privacy First** — location is visible to *only* the two of you (transient relay or your private Firestore rules). Only the latest point is exchanged (no location history/trail), with one-tap pause sharing.
+- **Live Relay Backend** — out-of-the-box live partner pairing and real-time SSE sync using an end-to-end connection channel.
 
-## Tech
+---
 
-Kotlin · Jetpack Compose (Material 3) · RemoteViews widget with runtime-drawn gradient bitmaps ·
-FusedLocationProvider · WorkManager · DataStore · Firebase (Auth + Firestore, optional at build time).
+## Tech Stack
+
+Kotlin · Jetpack Compose (Material 3) · RemoteViews widget with runtime-drawn gradient canvas bitmaps · FusedLocationProvider · WorkManager · DataStore · Firebase (Auth + Firestore, optional).
 
 ```
 app/src/main/java/com/closer/app/
@@ -40,31 +63,31 @@ app/src/main/java/com/closer/app/
   data/        Models · SettingsStore (DataStore) · SnapshotStore (widget cache)
   backend/     Backend interface · FirebaseBackend · LiveRelayBackend (RelayServer / SSE)
   location/    LocationEngine · DistanceMath · LiveModeService
-  widget/      SpectaclesWidgetProvider · WidgetRenderer · WidgetMapper · WidgetUpdater
+  widget/      SpectaclesWidgetProvider · BootReceiver · WidgetRenderer · WidgetUpdater
   refresh/     Refresher (single update path) · PeriodicWorker
   notify/      Notifier · ProximityChecker (edge-triggered alerts)
 ```
 
-## Build & run
+---
+
+## Build & Test
 
 ```bash
-./gradlew :app:assembleDebug     # debug APK
-./gradlew :app:assembleRelease   # signed release (uses keystore.properties + closer-release.jks)
-adb install -r app/build/outputs/apk/release/app-release.apk
+./gradlew test                   # Run full unit & Robolectric test suite (228 tests)
+./gradlew :app:assembleDebug     # Build debug APK
+./gradlew :app:assembleRelease   # Build signed release APK
 ```
 
-The emulator used in development: `emulator -avd closer` (Google APIs, arm64). Spoof GPS with
-`adb emu geo fix <lng> <lat>`.
+---
 
-## Going live with your partner (5 minutes)
+## Going live with your private Firebase project (Optional)
 
-1. Create a free Firebase project → https://console.firebase.google.com → *Add project*.
-2. *Add app → Android*, package name **`com.closer.app`**, no SHA needed → download
-   **`google-services.json`** → drop it into `app/`.
-3. In the console enable:
-   - **Authentication → Sign-in method → Anonymous** (used for per-device identity)
-   - **Firestore Database → Create database** (production mode is fine; add the rules below)
-4. Paste these **Firestore security rules** (only the two members can ever read/write):
+1. Create a free Firebase project → https://console.firebase.google.com
+2. Add an Android app with package name **`com.closer.app`** → download **`google-services.json`** → place in `app/`.
+3. In Firebase console:
+   - Enable **Authentication → Anonymous**.
+   - Enable **Firestore Database**.
+4. Paste these **Firestore security rules**:
 
 ```
 rules_version = '2';
@@ -84,14 +107,10 @@ service cloud.firestore {
 }
 ```
 
-5. Rebuild — Firebase activates automatically (`app/build.gradle.kts` applies the
-   google-services plugin the moment the JSON exists) and Demo mode disappears.
-6. Both phones install the APK → one of you taps **Create our couple**, shares the 6-character
-   code, the other taps **Join**. Add the widget from Settings → *✨ Add the widget to your home screen*.
+5. Rebuild — Firebase activates automatically the moment `google-services.json` is present.
 
-## Notes
+---
 
-- Release keystore lives in `closer-release.jks` (passwords in `keystore.properties`) — keep both
-  out of version control; both are already gitignored. Losing the keystore loses the ability to
-  update-install over the existing app.
-- iOS later: the Firebase data model and rules port as-is; the widget becomes WidgetKit.
+## License
+
+This project is licensed under the [MIT License](LICENSE).

@@ -81,15 +81,17 @@ class LiveRelayBackend(
         val url = "$baseUrl/$topic/json?poll=1&since=all"
         val request = Request.Builder().url(url).get().build()
         val list = mutableListOf<JSONObject>()
-        okHttpClient.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) return emptyList()
-            val source = resp.body?.source() ?: return emptyList()
-            while (true) {
-                val line = source.readUtf8Line() ?: break
-                val ntfyObj = runCatching { JSONObject(line) }.getOrNull() ?: continue
-                if (ntfyObj.optString("event") == "message") {
-                    val raw = ntfyObj.optString("message")
-                    runCatching { JSONObject(raw) }.getOrNull()?.let { list.add(it) }
+        runCatching {
+            okHttpClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val source = resp.body?.source() ?: return emptyList()
+                while (true) {
+                    val line = source.readUtf8Line() ?: break
+                    val ntfyObj = runCatching { JSONObject(line) }.getOrNull() ?: continue
+                    if (ntfyObj.optString("event") == "message") {
+                        val raw = ntfyObj.optString("message")
+                        runCatching { JSONObject(raw) }.getOrNull()?.let { list.add(it) }
+                    }
                 }
             }
         }

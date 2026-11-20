@@ -1,6 +1,7 @@
 package com.closer.app.notify
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -48,6 +49,7 @@ class Notifier(private val context: Context) {
             PackageManager.PERMISSION_GRANTED
 
     /** Fires when the two of you cross into the radius. */
+    @SuppressLint("MissingPermission")
     fun proximity(partnerName: String, distanceText: String) {
         if (!canPost()) return
         val pi = PendingIntent.getActivity(
@@ -63,7 +65,11 @@ class Notifier(private val context: Context) {
             .setAutoCancel(true)
             .setVibrate(longArrayOf(0, 60, 60, 60))
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(ID_PROXIMITY, n) }
+        try {
+            NotificationManagerCompat.from(context).notify(ID_PROXIMITY, n)
+        } catch (_: SecurityException) {
+            // Ignored if notification permission revoked
+        }
     }
 
     /** The subtle ongoing notification required by Live-mode foreground service. */

@@ -7,8 +7,10 @@ import android.content.Context
 import android.content.Intent
 import com.closer.app.data.SnapshotStore
 import com.closer.app.refresh.Refresher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
@@ -43,9 +45,10 @@ abstract class BaseSpectaclesWidgetProvider(
         super.onReceive(context, intent)
         if (intent.action == ACTION_REFRESH) {
             val pending = goAsync()
-            CoroutineScope(Dispatchers.IO).launch {
+            val handler = CoroutineExceptionHandler { _, _ -> }
+            CoroutineScope(SupervisorJob() + Dispatchers.IO + handler).launch {
                 try {
-                    Refresher.refresh(context)
+                    runCatching { Refresher.refresh(context) }
                 } finally {
                     pending.finish()
                 }

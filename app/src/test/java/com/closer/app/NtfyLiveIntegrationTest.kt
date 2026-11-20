@@ -13,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /**
@@ -23,8 +24,19 @@ class NtfyLiveIntegrationTest {
 
     private val publicRelayUrl = "https://ntfy.sh"
 
+    private fun isNtfyReachable(): Boolean = try {
+        val conn = java.net.URL(publicRelayUrl).openConnection() as java.net.HttpURLConnection
+        conn.connectTimeout = 1500
+        conn.readTimeout = 1500
+        conn.requestMethod = "HEAD"
+        conn.responseCode in 200..399
+    } catch (_: Throwable) {
+        false
+    }
+
     @Test
     fun testLiveDualDevicePairingAndProximitySyncOverPublicRelay() = runBlocking {
+        assumeTrue("Public ntfy.sh relay unreachable (offline mode)", isNtfyReachable())
         val clientDev = LiveRelayBackend(explicitBaseUrl = publicRelayUrl)
         val clientNandhini = LiveRelayBackend(explicitBaseUrl = publicRelayUrl)
 

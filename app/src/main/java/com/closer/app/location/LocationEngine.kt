@@ -1,9 +1,11 @@
 package com.closer.app.location
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
+import android.os.BatteryManager
 import android.os.Looper
 import androidx.core.app.ActivityCompat
 import com.closer.app.data.GeoPoint
@@ -28,15 +30,19 @@ class LocationEngine(private val context: Context) {
 
     private val client = LocationServices.getFusedLocationProviderClient(context)
 
-    fun hasPermission(): Boolean =
-        ActivityCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-            ActivityCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    fun hasPermission(): Boolean = hasPermission(context)
 
+    @SuppressLint("MissingPermission")
     suspend fun lastKnown(): LocationSample? {
         if (!hasPermission()) return null
-        return runCatching { client.lastLocation.await()?.toSample() }.getOrNull()
+        return try {
+            client.lastLocation.await()?.toSample()
+        } catch (_: SecurityException) {
+            null
+        }
     }
 
+    @SuppressLint("MissingPermission")
     suspend fun freshFix(
         timeoutMs: Long = 8_000,
         priority: Int = Priority.PRIORITY_HIGH_ACCURACY,
@@ -56,13 +62,25 @@ class LocationEngine(private val context: Context) {
                         }
                     }
                 }
-                client.requestLocationUpdates(request, callback, Looper.getMainLooper())
-                cont.invokeOnCancellation { client.removeLocationUpdates(callback) }
+                try {
+                    client.requestLocationUpdates(request, callback, Looper.getMainLooper())
+                } catch (_: SecurityException) {
+                    if (cont.isActive) cont.resume(null)
+                    return@suspendCancellableCoroutine
+                }
+                cont.invokeOnCancellation {
+                    try {
+                        client.removeLocationUpdates(callback)
+                    } catch (_: SecurityException) {
+                        // Ignored
+                    }
+                }
             }
         }
     }
 
     /** Passive updates: zero extra power, fires when other apps get fixes. */
+    @SuppressLint("MissingPermission")
     fun startPassive(onSample: (LocationSample) -> Unit): PassiveHandle? {
         if (!hasPermission()) return null
         val request = LocationRequest.Builder(Priority.PRIORITY_PASSIVE, 0L).build()
@@ -71,8 +89,12 @@ class LocationEngine(private val context: Context) {
                 result.lastLocation?.toSample()?.let(onSample)
             }
         }
-        client.requestLocationUpdates(request, callback, Looper.getMainLooper())
-        return PassiveHandle(client, callback)
+        return try {
+            client.requestLocationUpdates(request, callback, Looper.getMainLooper())
+            PassiveHandle(client, callback)
+        } catch (_: SecurityException) {
+            null
+        }
     }
 
     class PassiveHandle internal constructor(
@@ -82,9 +104,22 @@ class LocationEngine(private val context: Context) {
         fun stop() = client.removeLocationUpdates(callback)
     }
 
+    private fun getBatteryPercentage(): Int? = runCatching {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        if (pct != null && pct in 0..100) pct else null
+    }.getOrNull()
+
     private fun Location.toSample() = LocationSample(
         point = GeoPoint(latitude, longitude),
         accuracyM = accuracy,
         timestampMs = time,
+        batteryPct = getBatteryPercentage(),
     )
+
+    companion object {
+        fun hasPermission(context: Context): Boolean =
+            ActivityCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                ActivityCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
 }

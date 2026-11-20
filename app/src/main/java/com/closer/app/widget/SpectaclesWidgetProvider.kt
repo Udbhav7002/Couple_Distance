@@ -24,12 +24,3 @@ class SpectaclesWidgetProvider : BaseSpectaclesWidgetProvider(WidgetSize.SIZE_4x
 
 /** Alias for explicit 4x3 provider references. */
 typealias SpectaclesWidgetProvider4x3 = SpectaclesWidgetProvider
-
-/** Re-renders widgets from the saved snapshot after a reboot. */
-class BootReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            WidgetUpdater.renderAll(context)
-        }
-    }
-}
