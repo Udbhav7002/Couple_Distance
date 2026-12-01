@@ -10,7 +10,7 @@
   <img src="assets/demo.gif" alt="Closer Spectacles Widget Demo" width="600"/>
 </p>
 
-[**📥 Download Latest APK (v1.3.1)**](https://github.com/Udbhav7002/Couple_Distance/releases/latest/download/Closer-v1.3.1.apk)
+[**📥 Download Latest APK (v1.4.0)**](https://github.com/Udbhav7002/Couple_Distance/releases/latest/download/Closer-v1.4.0.apk)
 
 Two frosted lenses on your Android home screen — your initials and your partner's — joined by a bridge line with the live distance sitting on it like a bead, shaped like a pair of spectacles. Battery-friendly, private, and zero cloud lock-in. When you cross within range (100 m / 200 m / 500 m), you both get a gentle nudge to meet up.
 
@@ -20,7 +20,7 @@ Two frosted lenses on your Android home screen — your initials and your partne
 
 ### Via ADB (Direct Download & Install)
 ```bash
-curl -sL https://github.com/Udbhav7002/Couple_Distance/releases/latest/download/Closer-v1.3.1.apk -o closer.apk && adb install -r closer.apk
+curl -sL https://github.com/Udbhav7002/Couple_Distance/releases/latest/download/Closer-v1.4.0.apk -o closer.apk && adb install -r closer.apk
 ```
 
 ### From Source (Developer Install)
@@ -46,10 +46,10 @@ Closer includes an instant out-of-the-box live pairing relay. No cloud account o
   - States: **Live ⚡** · **Connected** · **Nearby 💞** (rose glow) · **Paused** · **Last seen**
   - Distance formatting: `87 cm` under a metre · `420 m` · `3.4 km` · `26 km`
 - **Eco mode (default)** — no persistent background service: refresh on tap, on app open, every 15 min (WorkManager), plus passive location hints. ~zero battery consumption.
-- **Live mode (toggle)** — a quiet foreground service keeps your side fresh while moving (≥50 m or 90 s), so your partner's widget stays current.
+- **Live mode (toggle)** — a quiet foreground service keeps your side fresh while moving (pushes on ≥10 m of movement, or a 60 s heartbeat), so your partner's widget stays current. After ~5 minutes without movement it drops to low-power GPS, so leaving it on costs almost nothing.
 - **Nearby alerts** — edge-triggered notification when entering proximity radius, with quiet hours presets (Off / Night 23–7 / Late 22–8).
-- **Privacy First** — location is visible to *only* the two of you (transient relay or your private Firestore rules). Only the latest point is exchanged (no location history/trail), with one-tap pause sharing.
-- **Live Relay Backend** — out-of-the-box live partner pairing and real-time SSE sync using an end-to-end connection channel.
+- **Privacy First** — everything sent over the public relay is sealed with AES‑256‑GCM using a key derived from your pairing code, so only the two devices that know the code can read it — the relay itself only ever sees ciphertext. Only the latest point is exchanged (no location history/trail), with one-tap pause sharing. Prefer your own infrastructure? Point the app at a self-hosted [Closer Relay Server](#tech-stack) or your private Firestore rules.
+- **Live Relay Backend** — out-of-the-box live partner pairing and real-time SSE sync over [ntfy.sh](https://ntfy.sh), with end-to-end encrypted payloads and incremental sync (each refresh fetches only what changed).
 
 ---
 

@@ -76,8 +76,13 @@ class FirebaseBackend : Backend {
         }.await()
 
         writeMember(doc.id, uid, me.name, me.colorIndex, sharingOn = true)
-        val radius = doc.getLong("radiusM")?.toInt() ?: 200
-        val partnerUid = (doc.get("members") as? List<*>)?.filterIsInstance<String>()?.firstOrNull { it != uid } ?: ""
+
+        // Re-read after the transaction: the pre-join snapshot is stale and would
+        // miss our own membership and any concurrent member list changes.
+        val fresh = doc.reference.get().await()
+        val radius = fresh.getLong("radiusM")?.toInt() ?: 200
+        val partnerUid = (fresh.get("members") as? List<*>)?.filterIsInstance<String>()
+            ?.firstOrNull { it != uid } ?: ""
         val partner = memberProfile(doc.id, partnerUid)
         return CoupleState(doc.id, code, radius, myProfile(doc.id, uid, me.name, me.colorIndex), partner)
     }
@@ -123,17 +128,18 @@ class FirebaseBackend : Backend {
         }
 
     override suspend fun pushLocation(coupleId: String, uid: String, sample: LocationSample) {
+        val loc = buildMap<String, Any> {
+            put("lat", sample.point.lat)
+            put("lng", sample.point.lng)
+            put("acc", sample.accuracyM)
+            put("ts", sample.timestampMs)
+            sample.batteryPct?.let { put("bat", it) }
+        }
         db.collection("couples").document(coupleId)
             .collection("members").document(uid)
             .update(
-                "loc",
-                mapOf(
-                    "lat" to sample.point.lat,
-                    "lng" to sample.point.lng,
-                    "acc" to sample.accuracyM,
-                    "ts" to sample.timestampMs,
-                ),
-                "updatedAt" to System.currentTimeMillis(),
+                "loc", loc,
+                "updatedAt", System.currentTimeMillis(),
             ).await()
     }
 

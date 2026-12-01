@@ -359,6 +359,15 @@ private fun PairedContent(
     val bearing = if (mine != null && theirs != null) DistanceMath.bearingDeg(mine.point, theirs.point) else null
     val nearby = distance != null && distance <= state.radiusM
 
+    // Keep "2m ago"-style chips honest even when no new state arrives (Eco mode).
+    var nowTick by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(30_000)
+            nowTick = System.currentTimeMillis()
+        }
+    }
+
     Spacer(Modifier.height(12.dp))
 
     // Spectacles Frosted Hero Card
@@ -425,8 +434,8 @@ private fun PairedContent(
 
     // Last seen chips
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        FrostedStatusChip(state.me.name, mine?.timestampMs, state.me.sharingOn)
-        FrostedStatusChip(partner.name, theirs?.timestampMs, partner.sharingOn)
+        FrostedStatusChip(state.me.name, mine?.timestampMs, state.me.sharingOn, nowTick)
+        FrostedStatusChip(partner.name, theirs?.timestampMs, partner.sharingOn, nowTick)
     }
 
     Spacer(Modifier.height(26.dp))
@@ -591,7 +600,7 @@ private fun PairedContent(
 }
 
 @Composable
-private fun FrostedStatusChip(name: String, ts: Long?, sharingOn: Boolean) {
+private fun FrostedStatusChip(name: String, ts: Long?, sharingOn: Boolean, nowMs: Long) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
@@ -604,7 +613,7 @@ private fun FrostedStatusChip(name: String, ts: Long?, sharingOn: Boolean) {
                 append(name)
                 append(" · ")
                 if (!sharingOn) append("paused")
-                else append(ts?.let { DistanceMath.relativeTime(it) } ?: "no fix")
+                else append(ts?.let { DistanceMath.relativeTime(it, nowMs) } ?: "no fix")
             },
             fontSize = 12.sp,
             color = Color.White,

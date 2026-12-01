@@ -68,10 +68,13 @@ class NtfyLiveIntegrationTest {
         clientDev.pushLocation(devState.coupleId, devState.me.uid, devLocation)
         clientNandhini.pushLocation(devState.coupleId, nanState.me.uid, nanLocation)
 
-        // 5. Verify Dev receives Nandhini's location and distance is < 10m
+        // 5. Verify Dev receives Nandhini's location and distance is < 10m.
+        // Wait for a complete fold: over the public relay, replayed messages can
+        // arrive in either order, so one intermediate emission may hold only
+        // half the locations.
         val updatedDev = withTimeout(10_000) {
             clientDev.observeCouple(devState.coupleId, devState.me.uid)
-                .first { it?.partner?.lastLocation != null }
+                .first { it?.partner?.lastLocation != null && it.me.lastLocation != null }
         }
         assertNotNull(updatedDev?.partner?.lastLocation)
         val dist = DistanceMath.haversineM(

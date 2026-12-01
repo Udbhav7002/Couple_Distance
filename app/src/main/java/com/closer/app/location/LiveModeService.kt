@@ -29,8 +29,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Live mode: high-accuracy foreground service that keeps your side fresh while you
- * move (≥0.5 m or 3 s), so your partner's widget and app are always current in real-time.
+ * Live mode: foreground service that keeps your side fresh while you move
+ * (pushes on ≥10 m of movement, or a 60 s heartbeat), so your partner's widget
+ * and app are always current. While you sit still it drops to balanced-power
+ * GPS, so leaving live mode on costs almost nothing.
  */
 class LiveModeService : Service() {
 
@@ -39,6 +41,8 @@ class LiveModeService : Service() {
     private var lastPushedAt = 0L
     private var lastPushed: LocationSample? = null
     private var activeCallback: LocationCallback? = null
+    private var stationarySince = 0L
+    private var usingLowPower = false
 
     override fun onCreate() {
         super.onCreate()
@@ -71,8 +75,13 @@ class LiveModeService : Service() {
             stopSelf()
             return
         }
+        track(Priority.PRIORITY_HIGH_ACCURACY, ACTIVE_INTERVAL_MS, lowPower = false)
+    }
 
-        // Clean up previous callback to prevent listener leaks across multiple starts
+    /** (Re)registers the location listener; also the entry point for power-mode switches. */
+    @SuppressLint("MissingPermission")
+    private fun track(priority: Int, intervalMs: Long, lowPower: Boolean) {
+        // Clean up previous callback to prevent listener leaks across restarts/mode switches
         activeCallback?.let { previous ->
             try {
                 client.removeLocationUpdates(previous)
@@ -80,12 +89,12 @@ class LiveModeService : Service() {
                 // Ignored
             }
         }
-        activeCallback = null
+        usingLowPower = lowPower
 
-        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 3_000L)
-            .setMinUpdateIntervalMillis(1_000L)
-            .setMinUpdateDistanceMeters(0f)
-            .setWaitForAccurateLocation(true)
+        val request = LocationRequest.Builder(priority, intervalMs)
+            .setMinUpdateIntervalMillis(intervalMs / 2)
+            .setMinUpdateDistanceMeters(if (lowPower) 20f else 2f)
+            .setWaitForAccurateLocation(false)
             .build()
         val callback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
@@ -107,8 +116,10 @@ class LiveModeService : Service() {
                 if (moved || now - lastPushedAt > MIN_INTERVAL_MS) {
                     lastPushed = sample
                     lastPushedAt = now
+                    stationarySince = if (moved) 0L else (stationarySince.takeIf { it > 0L } ?: now)
                     scope.launch { Refresher.sync(this@LiveModeService, sample = sample, isLive = true) }
                 }
+                adaptPower(moved)
             }
         }
         activeCallback = callback
@@ -116,6 +127,20 @@ class LiveModeService : Service() {
             client.requestLocationUpdates(request, callback, Looper.getMainLooper())
         } catch (_: SecurityException) {
             stopSelf()
+        }
+    }
+
+    /**
+     * After a few minutes without movement, drop to balanced-power GPS so live mode
+     * costs almost nothing while you sit still — and snap back the moment you move.
+     */
+    private fun adaptPower(moved: Boolean) {
+        if (moved && usingLowPower) {
+            track(Priority.PRIORITY_HIGH_ACCURACY, ACTIVE_INTERVAL_MS, lowPower = false)
+        } else if (!moved && !usingLowPower &&
+            stationarySince > 0L && System.currentTimeMillis() - stationarySince >= STATIONARY_SWITCH_MS
+        ) {
+            track(Priority.PRIORITY_BALANCED_POWER_ACCURACY, IDLE_INTERVAL_MS, lowPower = true)
         }
     }
 
@@ -128,8 +153,21 @@ class LiveModeService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.closer.app.LIVE_STOP"
-        private const val MIN_MOVE_M = 0.5
-        private const val MIN_INTERVAL_MS = 3_000L
+
+        /** Push when you've moved this far since the last push. */
+        private const val MIN_MOVE_M = 10.0
+
+        /** …or at least this often, so "still here" stays believable. */
+        private const val MIN_INTERVAL_MS = 60_000L
+
+        /** GPS cadence while you're on the move. */
+        private const val ACTIVE_INTERVAL_MS = 15_000L
+
+        /** GPS cadence after you've been still for a while. */
+        private const val IDLE_INTERVAL_MS = 60_000L
+
+        /** Stillness duration before switching to low-power GPS. */
+        private const val STATIONARY_SWITCH_MS = 5 * 60_000L
 
         fun start(context: Context) {
             context.startForegroundService(Intent(context, LiveModeService::class.java))
