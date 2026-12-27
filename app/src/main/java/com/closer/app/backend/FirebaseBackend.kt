@@ -42,8 +42,16 @@ class FirebaseBackend : Backend {
 
     override suspend fun createCouple(me: MemberInit): CoupleState {
         val uid = ensureAuth()
-        val coupleRef = db.collection("couples").document()
-        val code = CodeGenerator.generate()
+        // The pairing code doubles as the couple document id, so joining needs
+        // only a direct get (no list query that rules cannot scope per-user).
+        var code = CodeGenerator.generate()
+        var coupleRef = db.collection("couples").document(code)
+        var attempts = 0
+        while (coupleRef.get().await().exists()) {
+            if (++attempts >= 5) error("Could not allocate a unique pairing code")
+            code = CodeGenerator.generate()
+            coupleRef = db.collection("couples").document(code)
+        }
         coupleRef.set(
             mapOf(
                 "code" to code,
@@ -52,39 +60,43 @@ class FirebaseBackend : Backend {
                 "members" to listOf(uid),
             )
         ).await()
-        writeMember(coupleRef.id, uid, me.name, me.colorIndex, sharingOn = true)
-        return CoupleState(coupleRef.id, code, 200, myProfile(coupleRef.id, uid, me.name, me.colorIndex), null)
+        writeMember(code, uid, me.name, me.colorIndex, sharingOn = true)
+        return CoupleState(code, code, 200, myProfile(code, uid, me.name, me.colorIndex), null)
     }
 
     override suspend fun joinCouple(code: String, me: MemberInit): CoupleState {
         val uid = ensureAuth()
-        val snap = db.collection("couples").whereEqualTo("code", code.trim().uppercase())
-            .limit(1).get().await()
-        val doc = snap.documents.firstOrNull() ?: throw PairingException("No couple found for code $code")
+        val cleanCode = code.trim().uppercase()
+        val docRef = db.collection("couples").document(cleanCode)
+        val docExists = docRef.get().await().exists()
+        if (!docExists) throw PairingException("No couple found for code $code")
 
         // Use a transaction to prevent two people joining simultaneously and creating a 3-member couple
         db.runTransaction { txn ->
-            val freshDoc = txn.get(doc.reference)
+            val freshDoc = txn.get(docRef)
+            if (!freshDoc.exists()) throw PairingException("No couple found for code $code")
             val members = (freshDoc.get("members") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
-            if (members.size >= 2 && uid !in members) throw PairingException("That couple already has two members")
-            // Reject codes older than 24 hours
-            val createdAt = freshDoc.getLong("createdAt") ?: 0L
-            if (System.currentTimeMillis() - createdAt > 24 * 60 * 60 * 1000L) {
-                throw PairingException("This pairing code has expired. Ask your partner to create a new couple.")
+            if (uid !in members) {
+                if (members.size >= 2) throw PairingException("That couple already has two members")
+                // Reject codes older than 24 hours
+                val createdAt = freshDoc.getLong("createdAt") ?: 0L
+                if (System.currentTimeMillis() - createdAt > 24 * 60 * 60 * 1000L) {
+                    throw PairingException("This pairing code has expired. Ask your partner to create a new couple.")
+                }
+                txn.update(docRef, "members", members + uid)
             }
-            txn.update(doc.reference, "members", members + uid)
         }.await()
 
-        writeMember(doc.id, uid, me.name, me.colorIndex, sharingOn = true)
+        writeMember(cleanCode, uid, me.name, me.colorIndex, sharingOn = true)
 
         // Re-read after the transaction: the pre-join snapshot is stale and would
         // miss our own membership and any concurrent member list changes.
-        val fresh = doc.reference.get().await()
+        val fresh = docRef.get().await()
         val radius = fresh.getLong("radiusM")?.toInt() ?: 200
         val partnerUid = (fresh.get("members") as? List<*>)?.filterIsInstance<String>()
             ?.firstOrNull { it != uid } ?: ""
-        val partner = memberProfile(doc.id, partnerUid)
-        return CoupleState(doc.id, code, radius, myProfile(doc.id, uid, me.name, me.colorIndex), partner)
+        val partner = memberProfile(cleanCode, partnerUid)
+        return CoupleState(cleanCode, cleanCode, radius, myProfile(cleanCode, uid, me.name, me.colorIndex), partner)
     }
 
     override fun observeCouple(coupleId: String, myUid: String): Flow<CoupleState> =
@@ -159,6 +171,12 @@ class FirebaseBackend : Backend {
             .update("name", name, "colorIndex", colorIndex.toLong()).await()
     }
 
+    override suspend fun nudge(coupleId: String, uid: String) {
+        db.collection("couples").document(coupleId)
+            .collection("members").document(uid)
+            .update("nudgeAtMs", System.currentTimeMillis()).await()
+    }
+
     private suspend fun writeMember(
         coupleId: String, uid: String, name: String, colorIndex: Int, sharingOn: Boolean,
     ) {
@@ -202,5 +220,6 @@ class FirebaseBackend : Backend {
                 batteryPct = (loc["bat"] as? Number)?.toInt(),
             )
         },
+        nudgeAtMs = (getLong("nudgeAtMs") ?: 0L).takeIf { it > 0L },
     )
 }

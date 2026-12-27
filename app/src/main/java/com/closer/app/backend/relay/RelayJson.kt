@@ -35,6 +35,7 @@ object RelayJson {
         put("name", m.name)
         put("colorIndex", m.colorIndex)
         put("sharingOn", m.sharingOn)
+        m.nudgeAtMs?.let { put("nudgeAtMs", it) }
         val batt = m.battery
         if (batt != null) {
             put("batteryPct", batt)
@@ -68,6 +69,7 @@ object RelayJson {
             sharingOn = j.optBoolean("sharingOn", true),
             lastLocation = lastLocation,
             batteryPct = batteryPct,
+            nudgeAtMs = if (j.has("nudgeAtMs") && !j.isNull("nudgeAtMs")) j.optLong("nudgeAtMs") else null,
         )
     }
 

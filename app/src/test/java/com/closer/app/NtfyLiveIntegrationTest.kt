@@ -36,6 +36,11 @@ class NtfyLiveIntegrationTest {
 
     @Test
     fun testLiveDualDevicePairingAndProximitySyncOverPublicRelay() = runBlocking {
+        // Opt-in only: this hits a public third-party relay and posts test data.
+        assumeTrue(
+            "Set CLOSER_LIVE_NTFY_TEST=1 to run the live ntfy.sh integration test",
+            System.getenv("CLOSER_LIVE_NTFY_TEST") == "1",
+        )
         assumeTrue("Public ntfy.sh relay unreachable (offline mode)", isNtfyReachable())
         val clientDev = LiveRelayBackend(explicitBaseUrl = publicRelayUrl)
         val clientNandhini = LiveRelayBackend(explicitBaseUrl = publicRelayUrl)
@@ -43,11 +48,11 @@ class NtfyLiveIntegrationTest {
         // 1. Dev creates couple
         val devState = clientDev.createCouple(MemberInit(name = "Dev", colorIndex = 0))
         assertNotNull(devState.code)
-        assertEquals(6, devState.code.length)
+        assertEquals(8, devState.code.length)
         assertEquals("Dev", devState.me.name)
         assertNull("Partner must be null before join", devState.partner)
 
-        // 2. Nandhini joins using the 6-character code
+        // 2. Nandhini joins using the 8-character code
         val nanState = clientNandhini.joinCouple(devState.code, MemberInit(name = "Nandhini", colorIndex = 1))
         assertEquals("Nandhini", nanState.me.name)
         assertNotNull("Nandhini must see Dev as partner", nanState.partner)

@@ -73,7 +73,7 @@ class ChallengerNetworkStressTest {
                 val name2 = "UserB_$i"
 
                 val c1Created = c1.createCouple(MemberInit(name = name1, colorIndex = i % 8))
-                assertEquals(6, c1Created.code.length)
+                assertEquals(8, c1Created.code.length)
                 assertFalse(c1Created.paired)
 
                 val c2Joined = c2.joinCouple(c1Created.code, MemberInit(name = name2, colorIndex = (i + 1) % 8))

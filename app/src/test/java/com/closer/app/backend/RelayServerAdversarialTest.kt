@@ -23,6 +23,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -70,6 +71,46 @@ class RelayServerAdversarialTest {
         server.stop()
     }
 
+    private data class TestAuth(val uid: String, val token: String)
+
+    private fun httpAuth(): TestAuth {
+        val req = Request.Builder()
+            .url("${server.baseUrl}/api/auth")
+            .post("{}".toRequestBody("application/json".toMediaType()))
+            .build()
+        okHttpClient.newCall(req).execute().use { resp ->
+            assertEquals(200, resp.code)
+            val j = JSONObject(resp.body!!.string())
+            return TestAuth(j.getString("uid"), j.getString("token"))
+        }
+    }
+
+    private fun httpPost(path: String, auth: TestAuth, body: String, expected: Int = 200): JSONObject {
+        val req = Request.Builder()
+            .url("${server.baseUrl}$path")
+            .header("Authorization", "Bearer ${auth.token}")
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+        okHttpClient.newCall(req).execute().use { resp ->
+            val text = resp.body?.string() ?: ""
+            assertEquals("POST $path failed: $text", expected, resp.code)
+            return JSONObject(text)
+        }
+    }
+
+    private fun httpGet(path: String, auth: TestAuth): JSONObject {
+        val req = Request.Builder()
+            .url("${server.baseUrl}$path")
+            .header("Authorization", "Bearer ${auth.token}")
+            .get()
+            .build()
+        okHttpClient.newCall(req).execute().use { resp ->
+            val text = resp.body?.string() ?: ""
+            assertEquals("GET $path failed: $text", 200, resp.code)
+            return JSONObject(text)
+        }
+    }
+
     @Test
     fun testConcurrentPairingStress(): Unit = runBlocking {
         val pairCount = 20
@@ -81,7 +122,7 @@ class RelayServerAdversarialTest {
                 val backend = LiveRelayBackend(explicitBaseUrl = server.baseUrl)
                 val uid = backend.ensureAuth()
                 val state = backend.createCouple(MemberInit(name = "Creator-$i", colorIndex = i % 8))
-                assertEquals(6, state.code.length)
+                assertEquals(8, state.code.length)
                 assertEquals(uid, state.me.uid)
                 createdCouples.add(state.coupleId to state.code)
                 state.code
@@ -189,21 +230,27 @@ class RelayServerAdversarialTest {
 
     @Test
     fun testAbruptClientDisconnectAndDeadListenerPurging(): Unit = runBlocking {
-        val devBackend = LiveRelayBackend(explicitBaseUrl = server.baseUrl)
-        val devUid = devBackend.ensureAuth()
-        val couple = devBackend.createCouple(MemberInit(name = "Dev", colorIndex = 0))
+        val dev = httpAuth()
+        val created = httpPost("/api/couples", dev, """{"name":"Dev","colorIndex":0}""", expected = 201)
+        val coupleId = created.getString("coupleId")
+        val code = created.getString("code")
 
-        val nandhiniBackend = LiveRelayBackend(explicitBaseUrl = server.baseUrl)
-        val nandhiniUid = nandhiniBackend.ensureAuth()
-        nandhiniBackend.joinCouple(couple.code, MemberInit(name = "Nandhini", colorIndex = 5))
+        val partner = httpAuth()
+        val joined = httpPost(
+            "/api/couples/join",
+            partner,
+            JSONObject().put("code", code).put("name", "Nandhini").put("colorIndex", 5).toString(),
+        )
+        assertEquals("Nandhini", joined.getJSONObject("me").getString("name"))
 
         // Open a raw socket simulating an SSE client connection
         val rawSocket = Socket("127.0.0.1", server.localPort)
         val writer = OutputStreamWriter(rawSocket.getOutputStream(), Charsets.UTF_8)
         val reader = BufferedReader(InputStreamReader(rawSocket.getInputStream(), Charsets.UTF_8))
 
-        writer.write("GET /api/couples/${couple.coupleId}/stream?uid=$devUid HTTP/1.1\r\n")
+        writer.write("GET /api/couples/$coupleId/stream HTTP/1.1\r\n")
         writer.write("Host: 127.0.0.1\r\n")
+        writer.write("Authorization: Bearer ${dev.token}\r\n")
         writer.write("Accept: text/event-stream\r\n\r\n")
         writer.flush()
 
@@ -233,15 +280,20 @@ class RelayServerAdversarialTest {
         // Partner pushes location - this will invoke broadcastUpdate
         // Server should catch the Broken pipe / SocketException and prune the dead listener
         val sample = LocationSample(GeoPoint(12.97, 77.59), 4f, System.currentTimeMillis())
-        nandhiniBackend.pushLocation(couple.coupleId, nandhiniUid, sample)
+        val locBody = JSONObject().apply {
+            put("uid", partner.uid)
+            put("lat", sample.point.lat)
+            put("lng", sample.point.lng)
+            put("accuracyM", sample.accuracyM.toDouble())
+            put("timestampMs", sample.timestampMs)
+        }
+        httpPost("/api/couples/$coupleId/location", partner, locBody.toString())
 
-        // Verify server is healthy: a new client can fetch snapshot and connect
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val newDevState = scope.async {
-            devBackend.observeCouple(couple.coupleId, devUid)
-                .first { it?.partner?.lastLocation != null }
-        }.await()
-        assertNotNull(newDevState?.partner?.lastLocation)
+        // Verify server is healthy: the creator can still fetch a fresh snapshot
+        val snap = httpGet("/api/couples/$coupleId", dev)
+        val partnerJson = snap.getJSONObject("partner")
+        assertFalse("Partner location must be present", partnerJson.isNull("lastLocation"))
+        assertNotNull(partnerJson.optJSONObject("lastLocation"))
     }
 
     @Test
@@ -251,14 +303,17 @@ class RelayServerAdversarialTest {
         val couple = devBackend.createCouple(MemberInit(name = "Dev", colorIndex = 0))
 
         val jsonType = "application/json; charset=utf-8".toMediaType()
+        val auth = httpAuth()
 
         // 1. Invalid JSON body to /api/couples/join
         val badJsonReq = Request.Builder()
             .url("${server.baseUrl}/api/couples/join")
+            .header("Authorization", "Bearer ${auth.token}")
             .post("{not_valid_json:".toRequestBody(jsonType))
             .build()
         try {
             val resp = okHttpClient.newCall(badJsonReq).execute()
+            assertEquals(400, resp.code)
             resp.close()
         } catch (_: Exception) {
             // Socket closed cleanly or connection reset is acceptable
@@ -267,12 +322,11 @@ class RelayServerAdversarialTest {
         // 2. Missing code in /api/couples/join
         val missingCodeReq = Request.Builder()
             .url("${server.baseUrl}/api/couples/join")
+            .header("Authorization", "Bearer ${auth.token}")
             .post("""{"uid":"some-uid","name":"NoCode"}""".toRequestBody(jsonType))
             .build()
-        try {
-            val resp = okHttpClient.newCall(missingCodeReq).execute()
-            resp.close()
-        } catch (_: Exception) {
+        okHttpClient.newCall(missingCodeReq).execute().use { resp ->
+            assertEquals(400, resp.code)
         }
 
         // 3. Unknown route
@@ -296,6 +350,7 @@ class RelayServerAdversarialTest {
         // 5. Stream request for non-existent couple
         val missingStreamReq = Request.Builder()
             .url("${server.baseUrl}/api/couples/cpl-nonexistent/stream?uid=$devUid")
+            .header("Authorization", "Bearer ${auth.token}")
             .header("Accept", "text/event-stream")
             .get()
             .build()
@@ -306,12 +361,11 @@ class RelayServerAdversarialTest {
         // 6. Push location with missing fields to existing couple
         val badLocationReq = Request.Builder()
             .url("${server.baseUrl}/api/couples/${couple.coupleId}/location")
+            .header("Authorization", "Bearer ${auth.token}")
             .post("""{"uid":"$devUid","corrupt":true}""".toRequestBody(jsonType))
             .build()
-        try {
-            val resp = okHttpClient.newCall(badLocationReq).execute()
-            resp.close()
-        } catch (_: Exception) {
+        okHttpClient.newCall(badLocationReq).execute().use { resp ->
+            assertEquals(400, resp.code)
         }
 
         // 7. Verify RelayServer is still 100% operational after all malicious/malformed inputs
@@ -465,9 +519,11 @@ class RelayServerAdversarialTest {
 
     @Test
     fun testMalformedJsonReturnsBadRequest400() {
+        val auth = httpAuth()
         // 1. POST /api/couples with malformed JSON
         val malformedReq = Request.Builder()
             .url("${server.baseUrl}/api/couples")
+            .header("Authorization", "Bearer ${auth.token}")
             .post("{invalid json content".toRequestBody("application/json".toMediaType()))
             .build()
         okHttpClient.newCall(malformedReq).execute().use { resp ->
@@ -479,6 +535,7 @@ class RelayServerAdversarialTest {
         // 2. POST /api/couples/join with malformed JSON
         val malformedJoinReq = Request.Builder()
             .url("${server.baseUrl}/api/couples/join")
+            .header("Authorization", "Bearer ${auth.token}")
             .post("this is definitely not json".toRequestBody("application/json".toMediaType()))
             .build()
         okHttpClient.newCall(malformedJoinReq).execute().use { resp ->

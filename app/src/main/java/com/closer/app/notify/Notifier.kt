@@ -21,8 +21,10 @@ class Notifier(private val context: Context) {
     companion object {
         const val CH_PROXIMITY = "proximity"
         const val CH_LIVE = "live"
+        const val CH_NUDGE = "nudge"
         const val ID_PROXIMITY = 1001
         const val ID_LIVE = 1002
+        const val ID_NUDGE = 1003
     }
 
     init {
@@ -40,6 +42,13 @@ class Notifier(private val context: Context) {
                 context.getString(R.string.channel_live),
                 NotificationManager.IMPORTANCE_LOW,
             ).apply { description = context.getString(R.string.channel_live_desc) }
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(
+                CH_NUDGE,
+                context.getString(R.string.channel_nudge),
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply { description = context.getString(R.string.channel_nudge_desc) }
         )
     }
 
@@ -67,6 +76,31 @@ class Notifier(private val context: Context) {
             .build()
         try {
             NotificationManagerCompat.from(context).notify(ID_PROXIMITY, n)
+        } catch (_: SecurityException) {
+            // Ignored if notification permission revoked
+        }
+    }
+
+    /** Fires when the partner sends a playful nudge. */
+    @SuppressLint("MissingPermission")
+    fun nudge(partnerName: String) {
+        if (!canPost()) return
+        val who = partnerName.ifBlank { "Your partner" }
+        val pi = PendingIntent.getActivity(
+            context, 2,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = NotificationCompat.Builder(context, CH_NUDGE)
+            .setSmallIcon(R.drawable.ic_stat_closer)
+            .setContentTitle(context.getString(R.string.notif_nudge_title, who))
+            .setContentText(context.getString(R.string.notif_nudge_text))
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .setVibrate(longArrayOf(0, 40, 70, 40))
+            .build()
+        try {
+            NotificationManagerCompat.from(context).notify(ID_NUDGE, n)
         } catch (_: SecurityException) {
             // Ignored if notification permission revoked
         }

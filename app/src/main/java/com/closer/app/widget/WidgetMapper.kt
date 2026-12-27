@@ -33,6 +33,8 @@ object WidgetMapper {
             refreshing = refreshing,
             paused = !me.sharingOn || (partner != null && !partner.sharingOn),
             isLive = isLive,
+            partnerName = partner?.name ?: "",
+            partnerNudgeAtMs = partner?.nudgeAtMs,
         )
     }
 }

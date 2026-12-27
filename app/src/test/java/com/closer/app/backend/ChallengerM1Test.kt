@@ -66,7 +66,7 @@ class ChallengerM1Test {
         val devUid = devBackend.ensureAuth()
         val devCreated = devBackend.createCouple(MemberInit(name = "Dev", colorIndex = 1))
 
-        assertEquals("Code must be 6 characters", 6, devCreated.code.length)
+        assertEquals("Code must be 8 characters", 8, devCreated.code.length)
         assertFalse("Initially should be unpaired", devCreated.paired)
         assertEquals("Dev", devCreated.me.name)
         assertEquals(devUid, devCreated.me.uid)
@@ -103,9 +103,9 @@ class ChallengerM1Test {
     fun testAdversarialPairingRejectionScenarios() = runBlocking {
         nandhiniBackend.ensureAuth()
 
-        // 1. Non-existent 6-character code
+        // 1. Non-existent 8-character code
         try {
-            nandhiniBackend.joinCouple("ZZZZZZ", MemberInit("Nandhini", 4))
+            nandhiniBackend.joinCouple("ZZZZZZZZ", MemberInit("Nandhini", 4))
             fail("Expected PairingException for non-existent code")
         } catch (e: PairingException) {
             assertTrue(e.message?.contains("not found", ignoreCase = true) == true)
@@ -140,7 +140,7 @@ class ChallengerM1Test {
 
         val ambiguousChars = setOf('0', 'O', '1', 'I', 'L')
         for (code in codes) {
-            assertEquals("Code length must strictly be 6", 6, code.length)
+            assertEquals("Code length must strictly be 8", 8, code.length)
             for (ch in code) {
                 assertTrue("Code char $ch must be in ALPHABET", CodeGenerator.ALPHABET.contains(ch))
                 assertFalse("Code char $ch must not be ambiguous", ambiguousChars.contains(ch))

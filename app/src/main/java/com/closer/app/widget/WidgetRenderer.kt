@@ -12,6 +12,7 @@ import android.widget.RemoteViews
 import com.closer.app.R
 import com.closer.app.data.ConnectionStatus
 import com.closer.app.data.WidgetSnapshot
+import com.closer.app.data.firstInitial
 import com.closer.app.location.DistanceMath
 import com.closer.app.ui.theme.Palette
 import kotlin.math.roundToInt
@@ -39,6 +40,7 @@ object WidgetRenderer {
 
     private val beadTextDark = 0xE614181C.toInt()
     private val bridgeColor = 0x8CFFFFFF.toInt()
+    private const val NUDGE_FRESH_MS = 10 * 60 * 1000L
 
     fun remoteViews(context: Context, s: WidgetSnapshot, size: WidgetSize = WidgetSize.SIZE_4x3): RemoteViews {
         val layoutRes = when (size) {
@@ -72,6 +74,9 @@ object WidgetRenderer {
         val near = s.nearby && !s.paused
         val dimAll = s.partnerUpdatedAtMs?.let { now - it > 30 * 60_000 } == true
         val status = s.connectionStatus(now)
+        val nudgeAge = s.partnerNudgeAtMs?.let { now - it }
+        val nudgeFresh = s.paired && nudgeAge != null && nudgeAge >= -60_000L && nudgeAge <= NUDGE_FRESH_MS
+        val partnerLabel = s.partnerName.ifBlank { "your partner" }
 
         // 1. Render tactile matte lens bitmaps
         val meLens = lens(context, lensPx.toFloat(), s.myInitial, s.myColorIndex, near, dimAll || s.paused)
@@ -83,7 +88,7 @@ object WidgetRenderer {
         val beadText = when {
             s.refreshing -> "…"
             s.paused -> "paused"
-            !s.paired -> if (size.isSingleColumn) "pair" else "add partner"
+            !s.paired -> if (size.isSingleColumn) "pair up" else "add partner"
             s.distanceM == null -> if (size.isSingleColumn) "no fix" else "no fix yet"
             else -> DistanceMath.formatDistance(s.distanceM)
         }
@@ -94,22 +99,28 @@ object WidgetRenderer {
 
         // 4. Status chip (only for layouts containing R.id.status_chip: 1x3, 2x3, 4x3)
         if (size != WidgetSize.SIZE_1x2) {
-            val statusDisplay = if (!s.paired) "Pair up" else status.displayLabel
-            val statusColor = when (status) {
-                ConnectionStatus.Live -> 0xFF4ADE80.toInt()      // Emerald
-                ConnectionStatus.Nearby -> 0xFFFF7A9C.toInt()    // Rose/Coral
-                ConnectionStatus.Connected -> 0xE6FFFFFF.toInt() // Crisp white
-                ConnectionStatus.Paused -> 0xB3FFFFFF.toInt()    // Muted
-                ConnectionStatus.LastSeen -> 0x80FFFFFF.toInt()  // Dimmed
+            val statusDisplay = when {
+                !s.paired -> "Pair up"
+                nudgeFresh -> "Nudge"
+                else -> status.displayLabel
+            }
+            val statusColor = when {
+                !s.paired -> 0xB3FFFFFF.toInt()
+                nudgeFresh -> 0xFFFF7A9C.toInt()
+                status == ConnectionStatus.Live -> 0xFF4ADE80.toInt()      // Emerald
+                status == ConnectionStatus.Nearby -> 0xFFFF7A9C.toInt()    // Rose/Coral
+                status == ConnectionStatus.Connected -> 0xE6FFFFFF.toInt() // Crisp white
+                status == ConnectionStatus.Paused -> 0xB3FFFFFF.toInt()    // Muted
+                else -> 0x80FFFFFF.toInt()                                 // Last seen
             }
             rv.setTextViewText(R.id.status_chip, statusDisplay)
-            rv.setTextColor(R.id.status_chip, if (!s.paired) 0x99FFFFFF.toInt() else statusColor)
+            rv.setTextColor(R.id.status_chip, statusColor)
         }
 
         // 5. Large distance readout (only for layout containing R.id.distance_readout: 4x3)
         if (size == WidgetSize.SIZE_4x3) {
             val distanceReadoutText = when {
-                s.refreshing -> "Refreshing…"
+                s.refreshing -> "Making tracks…"
                 s.paused -> "Sharing paused"
                 !s.paired -> "Ready to pair"
                 s.distanceM != null -> DistanceMath.formatDistance(s.distanceM)
@@ -120,23 +131,36 @@ object WidgetRenderer {
         }
 
         // 6. Footer text and color
-        val footer = footerText(s, size, dimAll, now)
+        val footer = footerText(s, size, dimAll, now, nudgeFresh, partnerLabel)
         rv.setTextViewText(R.id.footer, footer)
         val footerColor = when {
             s.paused -> 0xB3FFFFFF.toInt()
+            nudgeFresh -> 0xFFFFB3C6.toInt()
             near -> 0xFFFFB3C6.toInt()
             else -> 0xD9FFFFFF.toInt()
         }
         rv.setTextColor(R.id.footer, footerColor)
 
         // 7. Interactive PendingIntents
+        val openApp = BaseSpectaclesWidgetProvider.openAppPendingIntent(context)
+        // Root tap = quick refresh when paired; playful empty state opens pairing.
         rv.setOnClickPendingIntent(
             R.id.widget_root,
-            BaseSpectaclesWidgetProvider.refreshPendingIntent(context),
+            if (s.paired) BaseSpectaclesWidgetProvider.refreshPendingIntent(context) else openApp,
         )
+        rv.setOnClickPendingIntent(R.id.footer, openApp)
+        // Tap the partner's lens to send a nudge (launchers intercept long-press).
         rv.setOnClickPendingIntent(
-            R.id.footer,
-            BaseSpectaclesWidgetProvider.openAppPendingIntent(context),
+            R.id.lens_partner,
+            if (s.paired) BaseSpectaclesWidgetProvider.nudgePendingIntent(context) else openApp,
+        )
+        rv.setContentDescription(
+            R.id.lens_partner,
+            if (s.paired) "Tap to send $partnerLabel a nudge" else "Open Closer to pair up",
+        )
+        rv.setContentDescription(
+            R.id.widget_root,
+            if (s.paired) "Refresh distance" else "Open Closer to pair up",
         )
 
         return rv
@@ -146,16 +170,24 @@ object WidgetRenderer {
     fun remoteViews(context: Context, s: WidgetSnapshot, compact: Boolean): RemoteViews =
         remoteViews(context, s, if (compact) WidgetSize.SIZE_2x3 else WidgetSize.SIZE_4x3)
 
-    private fun footerText(s: WidgetSnapshot, size: WidgetSize, stale: Boolean, now: Long): String {
+    private fun footerText(
+        s: WidgetSnapshot,
+        size: WidgetSize,
+        stale: Boolean,
+        now: Long,
+        nudgeFresh: Boolean,
+        partnerLabel: String,
+    ): String {
         return when {
-            s.refreshing -> "refreshing…"
-            s.paused -> if (size == WidgetSize.SIZE_1x2) "paused" else "sharing paused — tap to resume"
-            !s.paired -> if (size == WidgetSize.SIZE_1x2) "tap to pair" else "open Closer to pair up"
+            s.refreshing -> "making tracks…"
+            s.paused -> if (size == WidgetSize.SIZE_1x2) "paused" else "sharing paused"
+            !s.paired -> if (size == WidgetSize.SIZE_1x2) "tap to pair up" else "open Closer to pair up"
+            nudgeFresh -> if (size == WidgetSize.SIZE_1x2) "nudge from $partnerLabel" else "from $partnerLabel"
             s.distanceM == null -> if (size == WidgetSize.SIZE_1x2) "waiting…" else "waiting for a location…"
             size == WidgetSize.SIZE_1x2 -> s.resolveStatus(now)
             stale || s.connectionStatus(now) == ConnectionStatus.LastSeen ->
                 "them: last seen " + relative(s.partnerUpdatedAtMs, now)
-            s.nearby -> "Nearby 💞 · within ${s.radiusM} m"
+            s.nearby -> "Nearby · within ${s.radiusM} m"
             else -> "updated " + relative(s.myUpdatedAtMs, now)
         }
     }
@@ -206,7 +238,7 @@ object WidgetRenderer {
             alpha = if (dimmed) 170 else 255
         }
         val baseline = size / 2f - (text.ascent() + text.descent()) / 2f
-        c.drawText(initial.take(1), size / 2f, baseline, text)
+        c.drawText(initial.firstInitial(), size / 2f, baseline, text)
         return bmp
     }
 

@@ -4,6 +4,7 @@ import android.content.Context
 import com.closer.app.data.CoupleState
 import com.closer.app.data.LocationSample
 import com.closer.app.data.Pairing
+import com.closer.app.data.firstInitial
 import com.closer.app.di.AppContainer
 import com.closer.app.di.Locator
 import com.closer.app.location.DistanceMath
@@ -32,6 +33,18 @@ object Refresher {
 
         val sample = c.locationEngine.freshFix() ?: c.locationEngine.lastKnown()
         sync(context, pairing, sample)
+    }
+
+    /** Send a nudge to the partner, then refresh state so both widgets update. */
+    suspend fun nudge(context: Context) {
+        val c = Locator.init(context)
+        val pairing = c.settings.snapshotPairing()
+        if (pairing == null) return renderUnpaired(context)
+
+        c.snapshots.save(c.snapshots.load().copy(refreshing = true))
+        WidgetUpdater.renderAll(context)
+        runCatching { c.backend.nudge(pairing.coupleId, pairing.uid) }
+        sync(context, pairing, sample = null)
     }
 
     /** Push a known sample (Live mode / passive / worker) and sync everything down. */
@@ -84,7 +97,7 @@ object Refresher {
         val liveMode = c.settings.mode.first() == com.closer.app.data.ShareMode.LIVE
         val snap = com.closer.app.data.WidgetSnapshot(
             paired = false,
-            myInitial = name.trim().take(1).uppercase().ifEmpty { "?" },
+            myInitial = name.firstInitial(),
             myColorIndex = color,
             isLive = liveMode,
         )

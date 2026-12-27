@@ -43,14 +43,19 @@ abstract class BaseSpectaclesWidgetProvider(
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.action == ACTION_REFRESH) {
-            val pending = goAsync()
-            val handler = CoroutineExceptionHandler { _, _ -> }
-            CoroutineScope(SupervisorJob() + Dispatchers.IO + handler).launch {
-                try {
-                    runCatching { Refresher.refresh(context) }
-                } finally {
-                    pending.finish()
+        when (intent.action) {
+            ACTION_REFRESH, ACTION_NUDGE -> {
+                val isNudge = intent.action == ACTION_NUDGE
+                val pending = goAsync()
+                val handler = CoroutineExceptionHandler { _, _ -> }
+                CoroutineScope(SupervisorJob() + Dispatchers.IO + handler).launch {
+                    try {
+                        runCatching {
+                            if (isNudge) Refresher.nudge(context) else Refresher.refresh(context)
+                        }
+                    } finally {
+                        pending.finish()
+                    }
                 }
             }
         }
@@ -58,11 +63,19 @@ abstract class BaseSpectaclesWidgetProvider(
 
     companion object {
         const val ACTION_REFRESH = "com.closer.app.WIDGET_REFRESH"
+        const val ACTION_NUDGE = "com.closer.app.WIDGET_NUDGE"
 
         fun refreshPendingIntent(context: Context): PendingIntent =
             PendingIntent.getBroadcast(
                 context, 0,
                 Intent(context, SpectaclesWidgetProvider::class.java).setAction(ACTION_REFRESH),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+        fun nudgePendingIntent(context: Context): PendingIntent =
+            PendingIntent.getBroadcast(
+                context, 3,
+                Intent(context, SpectaclesWidgetProvider::class.java).setAction(ACTION_NUDGE),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
 

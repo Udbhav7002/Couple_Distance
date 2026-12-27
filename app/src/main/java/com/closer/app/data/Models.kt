@@ -19,10 +19,20 @@ data class MemberProfile(
     val sharingOn: Boolean = true,
     val lastLocation: LocationSample? = null,
     val batteryPct: Int? = null,
+    /** Millisecond timestamp of the last nudge this member sent, if any. */
+    val nudgeAtMs: Long? = null,
 ) {
     val battery: Int? get() = batteryPct ?: lastLocation?.batteryPct
     val initial: String
-        get() = name.trim().take(1).uppercase().ifEmpty { "?" }
+        get() = name.firstInitial()
+}
+
+/** First visible character of a display name, safe for supplementary-plane Unicode and surrogate pairs. */
+fun String.firstInitial(): String {
+    val trimmed = trim()
+    if (trimmed.isEmpty()) return "?"
+    val codePoint = trimmed.codePointAt(0)
+    return String(Character.toChars(codePoint)).uppercase()
 }
 
 data class CoupleState(
@@ -37,12 +47,15 @@ data class CoupleState(
 
 enum class ShareMode { ECO, LIVE }
 
-enum class ConnectionStatus(val label: String, val displayLabel: String) {
-    Live("Live", "Live ⚡"),
-    Connected("Connected", "Connected"),
-    Nearby("Nearby", "Nearby 💞"),
-    Paused("Paused", "Paused"),
-    LastSeen("Last seen", "Last seen");
+enum class ConnectionStatus(val label: String) {
+    Live("Live"),
+    Connected("Connected"),
+    Nearby("Nearby"),
+    Paused("Paused"),
+    LastSeen("Last seen");
+
+    /** Widget/UI display alias kept for callers that distinguish display text. */
+    val displayLabel: String get() = label
 
     companion object {
         fun resolve(snapshot: WidgetSnapshot, nowMs: Long = System.currentTimeMillis()): ConnectionStatus = when {
@@ -71,6 +84,8 @@ data class WidgetSnapshot(
     val refreshing: Boolean = false,
     val paused: Boolean = false,
     val isLive: Boolean = false,
+    val partnerName: String = "",
+    val partnerNudgeAtMs: Long? = null,
 ) {
     fun resolveStatus(nowMs: Long = System.currentTimeMillis()): String =
         ConnectionStatus.resolve(this, nowMs).label

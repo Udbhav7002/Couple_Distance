@@ -22,4 +22,6 @@ interface Backend {
     suspend fun setSharing(coupleId: String, uid: String, on: Boolean)
     suspend fun setRadius(coupleId: String, radiusM: Int)
     suspend fun updateMe(coupleId: String, uid: String, name: String, colorIndex: Int)
+    /** Sends a lightweight nudge timestamp to the partner (same private couple channel). */
+    suspend fun nudge(coupleId: String, uid: String)
 }

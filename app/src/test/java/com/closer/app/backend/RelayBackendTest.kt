@@ -47,7 +47,7 @@ class RelayBackendTest {
     fun testCodeGeneratorProperties() {
         val codes = (1..100).map { CodeGenerator.generate() }
         for (code in codes) {
-            assertEquals(6, code.length)
+            assertEquals(CodeGenerator.DEFAULT_LENGTH, code.length)
             for (ch in code) {
                 assertTrue("Character $ch should be in alphabet", CodeGenerator.ALPHABET.contains(ch))
             }
@@ -63,7 +63,7 @@ class RelayBackendTest {
         assertTrue(devUid.isNotEmpty())
 
         val created = devBackend.createCouple(MemberInit(name = "Dev", colorIndex = 0))
-        assertEquals(6, created.code.length)
+        assertEquals(CodeGenerator.DEFAULT_LENGTH, created.code.length)
         assertFalse(created.paired)
         assertEquals("Dev", created.me.name)
         assertEquals(devUid, created.me.uid)

@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Application
 import android.content.Context
 import com.closer.app.backend.MemberInit
+import com.closer.app.backend.relay.CodeGenerator
 import com.closer.app.backend.relay.LiveRelayBackend
 import com.closer.app.backend.relay.RelayServer
 import com.closer.app.data.Pairing
@@ -87,7 +88,7 @@ class AppViewModelTest {
         assertTrue("User must be marked onboarded", container.settings.onboarded.first())
         val pairing = container.settings.pairing.first()
         assertNotNull("Pairing must be created", pairing)
-        assertEquals(6, pairing?.code?.length)
+        assertEquals(CodeGenerator.DEFAULT_LENGTH, pairing?.code?.length)
     }
 
     @Test

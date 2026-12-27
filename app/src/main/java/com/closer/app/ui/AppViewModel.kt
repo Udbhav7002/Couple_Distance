@@ -83,6 +83,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun createCouple(name: String, colorIndex: Int, onDone: () -> Unit) = viewModelScope.launch {
+        lastError.value = null
         try {
             runCatching {
                 val uid = c.backend.ensureAuth()
@@ -99,6 +100,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun joinCouple(code: String, name: String, colorIndex: Int, onDone: () -> Unit) =
         viewModelScope.launch {
+            lastError.value = null
             try {
                 runCatching {
                     val uid = c.backend.ensureAuth()
@@ -117,6 +119,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
 
     fun refresh() = viewModelScope.launch {
+        lastError.value = null
         refreshing.value = true
         runCatching { Refresher.refresh(context) }
             .onFailure { lastError.value = it.message ?: "Refresh failed" }
@@ -124,10 +127,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setRadius(radiusM: Int) = viewModelScope.launch {
-        couple.value?.let { runCatching { c.backend.setRadius(it.coupleId, radiusM) } }
+        lastError.value = null
+        couple.value?.let {
+            runCatching { c.backend.setRadius(it.coupleId, radiusM) }
+                .onFailure { e -> lastError.value = e.message ?: "Could not update nearby radius" }
+        }
     }
 
     fun setMode(newMode: ShareMode) = viewModelScope.launch {
+        lastError.value = null
         c.settings.setMode(newMode)
         runCatching {
             if (newMode == ShareMode.LIVE) LiveModeService.start(context) else LiveModeService.stop(context)
@@ -135,31 +143,45 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setSharing(on: Boolean) = viewModelScope.launch {
+        lastError.value = null
         c.settings.setSharing(on)
-        couple.value?.let { runCatching { c.backend.setSharing(it.coupleId, it.me.uid, on) } }
+        couple.value?.let {
+            runCatching { c.backend.setSharing(it.coupleId, it.me.uid, on) }
+                .onFailure { e -> lastError.value = e.message ?: "Could not update sharing" }
+        }
+    }
+
+    fun sendNudge() = viewModelScope.launch {
+        lastError.value = null
+        couple.value?.let {
+            runCatching { c.backend.nudge(it.coupleId, it.me.uid) }
+                .onFailure { e -> lastError.value = e.message ?: "Could not send nudge" }
+        }
     }
 
     fun setNearAlerts(on: Boolean) = viewModelScope.launch { c.settings.setNearAlerts(on) }
 
-    /** Offers the system dialog to pin the spectacles widget to the home screen. */
-    fun pinWidget() {
+    /** Offers the system dialog to pin the spectacles widget; false if the launcher doesn't support it. */
+    fun pinWidget(): Boolean {
         val mgr = android.appwidget.AppWidgetManager.getInstance(context)
         val provider = android.content.ComponentName(context, com.closer.app.widget.SpectaclesWidgetProvider::class.java)
-        if (mgr.isRequestPinAppWidgetSupported) {
-            mgr.requestPinAppWidget(provider, null, null)
-        }
+        if (!mgr.isRequestPinAppWidgetSupported) return false
+        return mgr.requestPinAppWidget(provider, null, null)
     }
 
     fun setQuietHours(from: Int, to: Int) = viewModelScope.launch { c.settings.setQuietHours(from, to) }
 
     fun updateProfile(name: String, colorIndex: Int) = viewModelScope.launch {
+        lastError.value = null
         c.settings.setProfile(name, colorIndex)
         couple.value?.let {
             runCatching { c.backend.updateMe(it.coupleId, it.me.uid, name, colorIndex) }
+                .onFailure { e -> lastError.value = e.message ?: "Could not update profile" }
         }
     }
 
     fun unpair() = viewModelScope.launch {
+        lastError.value = null
         LiveModeService.stop(context)
         c.settings.setPairing(null)
         c.settings.setOnboarded(false)
@@ -169,6 +191,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Back to the pairing flow (keeps name/color) — used when the link is missing. */
     fun repairPairing() = viewModelScope.launch {
+        lastError.value = null
         c.settings.setPairing(null)
         c.settings.setOnboarded(false)
     }

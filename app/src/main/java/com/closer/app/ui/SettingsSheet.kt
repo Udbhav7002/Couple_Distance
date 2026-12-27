@@ -1,44 +1,49 @@
 package com.closer.app.ui
 
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,17 +54,45 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.closer.app.BuildConfig
+import com.closer.app.location.DistanceMath
+import com.closer.app.ui.components.CircleIconButton
+import com.closer.app.ui.components.CloserCard
+import com.closer.app.ui.components.CloserSwitch
+import com.closer.app.ui.components.CloserTextField
+import com.closer.app.ui.components.ColorSwatchRow
+import com.closer.app.ui.components.Eyebrow
 import com.closer.app.ui.components.FrostedButton
-import com.closer.app.ui.components.FrostedCard
-import com.closer.app.ui.components.GlassTheme
+import com.closer.app.ui.components.GhostButton
 import com.closer.app.ui.components.GlowButton
+import com.closer.app.ui.components.LensAvatar
+import com.closer.app.ui.components.SegmentedOptions
+import com.closer.app.ui.components.SpectaclesVisual
+import com.closer.app.ui.theme.CloserColors
 import com.closer.app.ui.theme.Palette
 
+private val QUIET_OPTIONS = listOf(
+    (0 to 0) to "Off",
+    (23 to 7) to "23–7",
+    (22 to 8) to "22–8",
+)
+
+/**
+ * Settings presented as a calm, dimmed sheet: your identity, the home-screen
+ * widget, nearby alerts and the unpair escape hatch. Mirrors every original
+ * ViewModel call while adding a live widget preview and dirty-state saving.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
@@ -68,193 +101,269 @@ fun SettingsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     val nearAlerts by vm.nearAlerts.collectAsState()
     val quietFrom by vm.quietFrom.collectAsState()
     val quietTo by vm.quietTo.collectAsState()
+    val couple by vm.couple.collectAsState()
 
     var editName by remember { mutableStateOf(name) }
     var editColor by remember { mutableIntStateOf(color) }
     var confirmUnpair by remember { mutableStateOf(false) }
+    val error by vm.lastError.collectAsState()
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val dirty = editName.trim() != name || editColor != color
+    val accent = Palette.accent(editColor)
+
+    val saveProfile: () -> Unit = {
+        val cleanName = editName.trim()
+        if (cleanName.isNotEmpty()) {
+            keyboard?.hide()
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            editName = cleanName
+            vm.updateProfile(cleanName, editColor)
+            Toast.makeText(context, "Profile saved", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF0D0E11),
+        sheetState = sheetState,
+        containerColor = Color(0xFF0B0D13),
+        contentColor = CloserColors.TextPrimary,
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        tonalElevation = 0.dp,
+        dragHandle = null,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp)
-                .padding(bottom = 36.dp),
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 26.dp),
         ) {
-            Text(
-                "Settings",
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                letterSpacing = (-0.5).sp,
-            )
-            Spacer(Modifier.height(18.dp))
-
-            // Widget Pin Action
-            FrostedCard(
+            SheetHandle()
+            Spacer(Modifier.height(10.dp))
+            // Header
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                borderBrush = GlassTheme.CardBorderRoseBrush,
-                contentPadding = 16.dp,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF1E2129))
-                            .border(1.dp, Color(0xFF2E323D), CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Rounded.Widgets, null, tint = GlassTheme.AppleRose, modifier = Modifier.size(20.dp))
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Spectacles Home Widget", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                        Text("Add the live spectacles to your home screen", fontSize = 12.sp, color = Color(0xFFBAC5D5))
-                    }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Settings",
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = (-0.7).sp,
+                        color = CloserColors.TextPrimary,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Make Closer feel like yours",
+                        fontSize = 13.sp,
+                        color = CloserColors.TextSecondary,
+                    )
                 }
-                Spacer(Modifier.height(14.dp))
-                GlowButton(
-                    text = "Add Widget to Home Screen",
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        vm.pinWidget()
-                    },
-                    icon = Icons.Rounded.Widgets,
+                CircleIconButton(
+                    icon = Icons.Rounded.Close,
+                    contentDescription = "Close settings",
+                    onClick = onDismiss,
+                    size = 42.dp,
+                    iconSize = 19.dp,
                 )
             }
 
             Spacer(Modifier.height(20.dp))
 
-            // Profile Section
-            Text("YOUR PROFILE", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.5f), letterSpacing = 1.5.sp)
-            Spacer(Modifier.height(10.dp))
-
-            FrostedCard(modifier = Modifier.fillMaxWidth(), contentPadding = 18.dp) {
-                OutlinedTextField(
-                    value = editName,
-                    onValueChange = { editName = it.take(20) },
-                    label = { Text("Your display name", color = Color.White.copy(alpha = 0.6f)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedBorderColor = GlassTheme.AppleRose,
-                        unfocusedBorderColor = Color(0xFF2E323D),
-                        focusedContainerColor = Color(0xFF1E2129),
-                        unfocusedContainerColor = Color(0xFF16181D),
-                        cursorColor = GlassTheme.AppleRose,
-                    ),
-                )
+            // ---- Widget card with live preview ----
+            val partner = couple?.partner
+            val myLoc = couple?.me?.lastLocation
+            val theirLoc = partner?.lastLocation
+            val distance = if (myLoc != null && theirLoc != null) {
+                DistanceMath.haversineM(myLoc.point, theirLoc.point)
+            } else null
+            val radius = couple?.radiusM ?: 200
+            CloserCard(modifier = Modifier.fillMaxWidth(), accent = true, contentPadding = 16.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconTile(
+                        icon = Icons.Rounded.Widgets,
+                        tint = CloserColors.RoseSoft,
+                        size = 38.dp,
+                        iconSize = 19.dp,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Home screen widget",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CloserColors.TextPrimary,
+                        )
+                        Spacer(Modifier.height(1.dp))
+                        Text(
+                            text = "Your spectacles, always a glance away",
+                            fontSize = 12.sp,
+                            color = CloserColors.TextSecondary,
+                        )
+                    }
+                }
                 Spacer(Modifier.height(14.dp))
-
-                Text("Lens Color", fontSize = 13.sp, color = Color(0xFFBAC5D5))
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                val previewShape = RoundedCornerShape(20.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(previewShape)
+                        .background(Brush.verticalGradient(listOf(Color(0xFF191D2A), Color(0xFF0C0E15))))
+                        .border(1.dp, CloserColors.Stroke, previewShape)
+                        .padding(vertical = 8.dp),
                 ) {
-                    Palette.accents.forEachIndexed { i, accent ->
-                        val selected = i == editColor
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Brush.linearGradient(listOf(accent.start, accent.end)))
-                                .border(
-                                    width = if (selected) 2.5.dp else 1.dp,
-                                    color = if (selected) Color.White else Color(0xFF2E323D),
-                                    shape = CircleShape,
-                                )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    editColor = i
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (selected) {
-                                Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            }
+                    SpectaclesVisual(
+                        myInitial = editName.ifBlank { name.ifBlank { "?" } },
+                        partnerInitial = partner?.initial ?: "?",
+                        myColorIndex = editColor,
+                        partnerColorIndex = partner?.colorIndex ?: 5,
+                        distanceText = distance?.let { DistanceMath.formatDistance(it) } ?: "no fix",
+                        nearby = distance != null && distance <= radius,
+                        refreshing = false,
+                        partnerWaiting = partner == null,
+                        showBead = partner != null,
+                        myLabel = "You",
+                        partnerLabel = partner?.name?.ifBlank { "Partner" } ?: "Your partner",
+                        partnerDimmed = partner != null && !partner.sharingOn,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(120.dp),
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                FrostedButton(
+                    text = "Add widget to home screen",
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (!vm.pinWidget()) {
+                            Toast.makeText(
+                                context,
+                                "This launcher doesn't support pinning widgets",
+                                Toast.LENGTH_SHORT,
+                            ).show()
                         }
+                    },
+                    icon = Icons.Rounded.Widgets,
+                    height = 50.dp,
+                    tint = CloserColors.RoseSoft,
+                )
+            }
+
+            Spacer(Modifier.height(24.dp))
+
+            // ---- Profile card ----
+            Eyebrow("Your profile", color = CloserColors.TextTertiary, modifier = Modifier.padding(start = 4.dp))
+            Spacer(Modifier.height(9.dp))
+            CloserCard(modifier = Modifier.fillMaxWidth(), contentPadding = 18.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    LensAvatar(
+                        initial = editName.ifBlank { "?" },
+                        colorIndex = editColor,
+                        size = 52.dp,
+                        glow = true,
+                    )
+                    Spacer(Modifier.width(13.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = editName.ifBlank { "Your name" },
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CloserColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "${accent.name} lenses · how your partner sees you",
+                            fontSize = 12.sp,
+                            color = CloserColors.TextTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
                 Spacer(Modifier.height(16.dp))
-
-                FrostedButton(
-                    text = "Save Profile",
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        vm.updateProfile(editName.trim(), editColor)
+                CloserTextField(
+                    value = editName,
+                    onValueChange = {
+                        editName = it.take(20)
+                        if (error != null) vm.clearError()
                     },
-                    enabled = editName.trim().isNotEmpty(),
-                    modifier = Modifier.fillMaxWidth(),
+                    label = "Display name",
+                    placeholder = "What should they call you?",
+                    accent = accent.start,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { if (dirty) saveProfile() }),
                 )
-            }
-
-            Spacer(Modifier.height(20.dp))
-
-            // Alerts & Quiet Hours Section
-            Text("ALERTS & QUIET HOURS", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.5f), letterSpacing = 1.5.sp)
-            Spacer(Modifier.height(10.dp))
-
-            FrostedCard(modifier = Modifier.fillMaxWidth(), contentPadding = 18.dp) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Nearby Alerts 💕", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                        Text("Notify when entering your chosen radius", fontSize = 12.sp, color = Color(0xFFBAC5D5))
-                    }
-                    Switch(
-                        checked = nearAlerts,
-                        onCheckedChange = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            vm.setNearAlerts(it)
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = GlassTheme.AppleRose,
-                            uncheckedThumbColor = Color.White.copy(alpha = 0.7f),
-                            uncheckedTrackColor = Color(0xFF2E323D),
-                        ),
-                    )
-                }
-
-                Spacer(Modifier.height(14.dp))
-                Text("Quiet hours (silence alerts):", fontSize = 12.sp, color = Color(0xFFBAC5D5))
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(16.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    listOf(
-                        "Off" to (0 to 0),
-                        "Night 23–7" to (23 to 7),
-                        "Late 22–8" to (22 to 8),
-                    ).forEach { (label, hours) ->
-                        val selected = quietFrom == hours.first && quietTo == hours.second
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) GlassTheme.AppleRose else Color(0xFF1E2129))
-                                .border(
-                                    1.dp,
-                                    if (selected) Color.White.copy(alpha = 0.25f) else Color(0xFF2E323D),
-                                    RoundedCornerShape(12.dp),
-                                )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    vm.setQuietHours(hours.first, hours.second)
-                                }
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(label, fontSize = 12.sp, color = Color.White, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+                    Text(
+                        text = "Lens color",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CloserColors.TextSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Brush.linearGradient(listOf(accent.start, accent.end))),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = accent.name,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CloserColors.TextPrimary,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                ColorSwatchRow(
+                    selectedIndex = editColor,
+                    onSelect = {
+                        editColor = it
+                        if (error != null) vm.clearError()
+                    },
+                    maxSwatchSize = 42.dp,
+                )
+                Spacer(Modifier.height(18.dp))
+                GlowButton(
+                    text = "Save profile",
+                    onClick = saveProfile,
+                    enabled = dirty && editName.trim().isNotEmpty(),
+                    icon = Icons.Rounded.Check,
+                    height = 52.dp,
+                )
+                AnimatedVisibility(
+                    visible = error != null,
+                    enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(160)),
+                ) {
+                    Column {
+                        Spacer(Modifier.height(10.dp))
+                        val message = error.orEmpty()
+                        if (message.isNotEmpty()) {
+                            Text(
+                                text = message,
+                                color = CloserColors.DangerSoft,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics { liveRegion = LiveRegionMode.Polite },
+                            )
                         }
                     }
                 }
@@ -262,62 +371,170 @@ fun SettingsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
 
             Spacer(Modifier.height(24.dp))
 
-            // Danger Zone / Unpair
-            if (confirmUnpair) {
-                FrostedCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    borderBrush = Brush.linearGradient(listOf(Color(0xFFFF453A), Color(0xFFFF9F0A))),
-                    contentPadding = 16.dp,
+            // ---- Alerts & quiet hours ----
+            Eyebrow("Alerts & quiet hours", color = CloserColors.TextTertiary, modifier = Modifier.padding(start = 4.dp))
+            Spacer(Modifier.height(9.dp))
+            CloserCard(modifier = Modifier.fillMaxWidth(), contentPadding = 18.dp) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                            value = nearAlerts,
+                            role = Role.Switch,
+                            onValueChange = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                vm.setNearAlerts(it)
+                            },
+                        ),
                 ) {
-                    Text(
-                        "Unpair with Partner?",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFFFF453A),
+                    IconTile(
+                        icon = Icons.Rounded.NotificationsActive,
+                        tint = CloserColors.RoseSoft,
+                        size = 38.dp,
+                        iconSize = 19.dp,
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Nearby alerts",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CloserColors.TextPrimary,
+                        )
+                        Spacer(Modifier.height(1.dp))
+                        Text(
+                            text = "A gentle nudge when you're close",
+                            fontSize = 12.sp,
+                            color = CloserColors.TextSecondary,
+                            lineHeight = 16.sp,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    CloserSwitch(checked = nearAlerts, onCheckedChange = null)
+                }
+
+                AnimatedVisibility(
+                    visible = nearAlerts,
+                    enter = fadeIn(tween(200)) + expandVertically(tween(260)),
+                    exit = fadeOut(tween(140)) + shrinkVertically(tween(200)),
+                ) {
+                    Column {
+                        Spacer(Modifier.height(16.dp))
+                        RowDivider()
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            text = "Quiet hours",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CloserColors.TextPrimary,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = "Silence nearby alerts while you sleep.",
+                            fontSize = 12.sp,
+                            color = CloserColors.TextSecondary,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        SegmentedOptions(
+                            options = QUIET_OPTIONS,
+                            selected = quietFrom to quietTo,
+                            onSelect = { (from, to) -> vm.setQuietHours(from, to) },
+                            accent = CloserColors.RoseDeep,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(22.dp))
+
+            // ---- Unpair ----
+            if (confirmUnpair) {
+                val dangerShape = RoundedCornerShape(24.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(dangerShape)
+                        .background(Brush.verticalGradient(listOf(Color(0xFF241317), Color(0xFF120C0F))))
+                        .border(1.dp, CloserColors.Danger.copy(alpha = 0.42f), dangerShape)
+                        .padding(18.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconTile(
+                            icon = Icons.Rounded.WarningAmber,
+                            tint = CloserColors.DangerSoft,
+                            size = 38.dp,
+                            iconSize = 19.dp,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = "Unpair with your partner?",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CloserColors.DangerSoft,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
                     Text(
-                        "This deletes your local pairing link. You will need a new code to pair again.",
+                        text = "This removes the pairing link from this phone. You'll need a new code to connect again, and your widget will reset.",
                         fontSize = 13.sp,
-                        color = Color(0xFFBAC5D5),
+                        color = CloserColors.TextSecondary,
+                        lineHeight = 19.sp,
                     )
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         FrostedButton(
                             text = "Cancel",
                             onClick = { confirmUnpair = false },
                             modifier = Modifier.weight(1f),
+                            height = 50.dp,
                         )
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color(0xFFFF453A))
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    vm.unpair()
-                                    onDismiss()
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("Unpair", color = Color.White, fontWeight = FontWeight.Bold)
-                        }
+                        GlowButton(
+                            text = "Unpair",
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                vm.unpair()
+                                onDismiss()
+                            },
+                            modifier = Modifier.weight(1f),
+                            height = 50.dp,
+                            gradient = Brush.linearGradient(
+                                listOf(Color(0xFFE5484D), Color(0xFFBE2F35)),
+                            ),
+                        )
                     }
                 }
             } else {
-                TextButton(
+                GhostButton(
+                    text = "Unpair couple…",
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         confirmUnpair = true
                     },
+                    icon = Icons.Rounded.DeleteOutline,
+                    contentColor = CloserColors.DangerSoft,
                     modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.DeleteOutline, null, tint = Color(0xFFFF453A), modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Unpair Couple…", color = Color(0xFFFF453A), fontSize = 14.sp)
-                }
+                )
             }
+
+            Spacer(Modifier.height(16.dp))
+            TrustFooter()
         }
+    }
+}
+
+@Composable
+private fun SheetHandle() {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(42.dp)
+                .height(5.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color.White.copy(alpha = 0.18f)),
+        )
     }
 }

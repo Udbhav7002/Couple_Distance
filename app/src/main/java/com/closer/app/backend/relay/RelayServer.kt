@@ -10,26 +10,42 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 
 /**
  * Lightweight, robust, standalone HTTP + SSE Relay Server.
  * Supports pairing two devices over the network and real-time state broadcast.
+ *
+ * Every couple endpoint requires a bearer token issued by POST /api/auth; the
+ * caller's uid comes from that token, never from the request body. Request
+ * bodies, header lines, and concurrent connections are bounded.
  */
-class RelayServer(val requestedPort: Int = 8765) : Closeable {
+class RelayServer(
+    val requestedPort: Int = 8765,
+    private val codeExpiryMs: Long = CODE_EXPIRY_MS,
+) : Closeable {
 
     private var serverSocket: ServerSocket? = null
     @Volatile private var running = false
     private val executor = Executors.newCachedThreadPool()
+    private val connectionSlots = Semaphore(MAX_CONNECTIONS)
+    private val secureRandom = SecureRandom()
     private var acceptThread: Thread? = null
+
+    // token -> uid, issued by /api/auth
+    private val tokens = ConcurrentHashMap<String, String>()
 
     val localPort: Int
         get() = serverSocket?.localPort ?: requestedPort
@@ -48,6 +64,7 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
         var sharingOn: Boolean = true,
         var lastLocation: LocationSample? = null,
         var batteryPct: Int? = null,
+        var nudgeAtMs: Long? = null,
     )
 
     data class ServerCouple(
@@ -55,6 +72,7 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
         val code: String,
         var radiusM: Int = 200,
         val creatorUid: String,
+        val createdAtMs: Long = System.currentTimeMillis(),
         val members: MutableMap<String, ServerMember> = ConcurrentHashMap(),
         val listeners: MutableList<StreamListener> = CopyOnWriteArrayList(),
     )
@@ -76,8 +94,14 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
             while (running && !ss.isClosed) {
                 try {
                     val clientSocket = ss.accept()
+                    if (!connectionSlots.tryAcquire()) {
+                        try { clientSocket.close() } catch (_: Exception) {}
+                        continue
+                    }
                     clientSocket.tcpNoDelay = true
-                    executor.execute { handleConnection(clientSocket) }
+                    executor.execute {
+                        try { handleConnection(clientSocket) } finally { connectionSlots.release() }
+                    }
                 } catch (_: SocketException) {
                     if (!running) break
                 } catch (_: Exception) {
@@ -107,16 +131,31 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
         }
 
         executor.shutdownNow()
+        tokens.clear()
         acceptThread?.interrupt()
         serverSocket = null
     }
 
     override fun close() = stop()
 
+    private fun authenticate(headers: Map<String, String>): String? {
+        val raw = headers["authorization"] ?: return null
+        if (!raw.startsWith("Bearer ", ignoreCase = true)) return null
+        val token = raw.substring("Bearer ".length).trim()
+        if (token.isEmpty()) return null
+        return tokens[token]
+    }
+
+    private fun newToken(): String {
+        val bytes = ByteArray(32).also { secureRandom.nextBytes(it) }
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    }
+
     private fun handleConnection(socket: Socket) {
         var keepConnectionOpen = false
         var outputStream: BufferedOutputStream? = null
         try {
+            socket.soTimeout = REQUEST_TIMEOUT_MS
             val input = BufferedInputStream(socket.getInputStream())
             val output = BufferedOutputStream(socket.getOutputStream())
             outputStream = output
@@ -130,6 +169,7 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
             while (true) {
                 val line = readLineFromStream(input) ?: break
                 if (line.isEmpty()) break
+                if (headerLines.size >= MAX_HEADERS) throw IOException("Too many headers")
                 headerLines.add(line)
             }
 
@@ -141,12 +181,16 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
                 }
             }
 
-            val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-            val bodyBytes = if (contentLength > 0) {
-                val buf = ByteArray(contentLength)
+            val contentLength = headers["content-length"]?.toLongOrNull() ?: 0L
+            if (contentLength < 0 || contentLength > MAX_BODY_BYTES) {
+                sendResponse(output, 413, "Payload Too Large", body = """{"error":"Request body too large"}""")
+                return
+            }
+            val bodyBytes = if (contentLength > 0L) {
+                val buf = ByteArray(contentLength.toInt())
                 var readTotal = 0
-                while (readTotal < contentLength) {
-                    val count = input.read(buf, readTotal, contentLength - readTotal)
+                while (readTotal < buf.size) {
+                    val count = input.read(buf, readTotal, buf.size - readTotal)
                     if (count == -1) break
                     readTotal += count
                 }
@@ -163,7 +207,7 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
             val method = parts[0].uppercase()
             val uriParts = parts[1].split("?", limit = 2)
             val path = uriParts[0]
-            val queryParams = parseQueryParams(if (uriParts.size > 1) uriParts[1] else "")
+            val authUid = authenticate(headers)
 
             if (method == "OPTIONS") {
                 sendResponse(output, 200, "OK", body = "")
@@ -180,18 +224,24 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
                 // Auth
                 (path == "/api/auth" && (method == "POST" || method == "GET")) -> {
                     val uid = "user-" + UUID.randomUUID().toString().take(12)
-                    sendResponse(output, 200, "OK", body = JSONObject().put("uid", uid).toString())
+                    val token = newToken()
+                    tokens[token] = uid
+                    sendResponse(output, 200, "OK", body = JSONObject().put("uid", uid).put("token", token).toString())
                 }
 
                 // Create couple
                 path == "/api/couples" && method == "POST" -> {
+                    val uid = authUid
+                    if (uid == null) {
+                        sendResponse(output, 401, "Unauthorized", body = """{"error":"Unauthorized"}""")
+                        return
+                    }
                     val bodyJson = try {
                         if (bodyString.isNotBlank()) JSONObject(bodyString) else JSONObject()
                     } catch (_: JSONException) {
                         sendResponse(output, 400, "Bad Request", body = """{"error":"Invalid JSON"}""")
                         return
                     }
-                    val uid = bodyJson.optString("uid").ifEmpty { "user-" + UUID.randomUUID().toString().take(12) }
                     val name = bodyJson.optString("name", "User")
                     val colorIndex = bodyJson.optInt("colorIndex", 0)
 
@@ -218,6 +268,11 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
 
                 // Join couple
                 path == "/api/couples/join" && method == "POST" -> {
+                    val uid = authUid
+                    if (uid == null) {
+                        sendResponse(output, 401, "Unauthorized", body = """{"error":"Unauthorized"}""")
+                        return
+                    }
                     val bodyJson = try {
                         JSONObject(bodyString)
                     } catch (_: JSONException) {
@@ -229,7 +284,6 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
                         sendResponse(output, 400, "Bad Request", body = """{"error":"Code not found. Please check and try again."}""")
                         return
                     }
-                    val uid = bodyJson.optString("uid").ifEmpty { "user-" + UUID.randomUUID().toString().take(12) }
                     val name = bodyJson.optString("name", "Partner")
                     val colorIndex = bodyJson.optInt("colorIndex", 5)
 
@@ -242,6 +296,12 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
                     val couple = couplesById[coupleId]
                     if (couple == null) {
                         sendResponse(output, 404, "Not Found", body = """{"error":"Couple not found."}""")
+                        return
+                    }
+
+                    // Same 24 h code expiry as the ntfy and Firebase backends.
+                    if (System.currentTimeMillis() - couple.createdAtMs > codeExpiryMs) {
+                        sendResponse(output, 400, "Bad Request", body = """{"error":"This pairing code has expired. Ask your partner to create a new couple."}""")
                         return
                     }
 
@@ -266,11 +326,19 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
 
                 // Stream couple events (SSE)
                 path.matches(Regex("""^/api/couples/[^/]+/stream$""")) && method == "GET" -> {
+                    val uid = authUid
+                    if (uid == null) {
+                        sendResponse(output, 401, "Unauthorized", body = """{"error":"Unauthorized"}""")
+                        return
+                    }
                     val coupleId = path.substringAfter("/api/couples/").substringBefore("/stream")
-                    val uid = queryParams["uid"] ?: ""
                     val couple = couplesById[coupleId]
                     if (couple == null) {
                         sendResponse(output, 404, "Not Found", body = """{"error":"Couple not found"}""")
+                        return
+                    }
+                    if (!couple.members.containsKey(uid)) {
+                        sendResponse(output, 403, "Forbidden", body = """{"error":"Not a member of this couple"}""")
                         return
                     }
 
@@ -296,6 +364,7 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
                         output.flush()
                     }
                     keepConnectionOpen = true
+                    socket.soTimeout = 0 // streams are long-lived; no idle read timeout
 
                     try {
                         val buf = ByteArray(64)
@@ -312,11 +381,19 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
 
                 // Get single couple state snapshot
                 path.matches(Regex("""^/api/couples/[^/]+$""")) && method == "GET" -> {
+                    val uid = authUid
+                    if (uid == null) {
+                        sendResponse(output, 401, "Unauthorized", body = """{"error":"Unauthorized"}""")
+                        return
+                    }
                     val coupleId = path.substringAfter("/api/couples/")
-                    val uid = queryParams["uid"] ?: ""
                     val couple = couplesById[coupleId]
                     if (couple == null) {
                         sendResponse(output, 404, "Not Found", body = """{"error":"Couple not found"}""")
+                        return
+                    }
+                    if (!couple.members.containsKey(uid)) {
+                        sendResponse(output, 403, "Forbidden", body = """{"error":"Not a member of this couple"}""")
                         return
                     }
                     val resp = toCoupleStateJson(couple, uid)
@@ -325,6 +402,11 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
 
                 // Push location
                 path.matches(Regex("""^/api/couples/[^/]+/location$""")) && method == "POST" -> {
+                    val uid = authUid
+                    if (uid == null) {
+                        sendResponse(output, 401, "Unauthorized", body = """{"error":"Unauthorized"}""")
+                        return
+                    }
                     val coupleId = path.substringAfter("/api/couples/").substringBefore("/location")
                     val couple = couplesById[coupleId]
                     if (couple == null) {
@@ -337,11 +419,14 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
                         sendResponse(output, 400, "Bad Request", body = """{"error":"Invalid JSON"}""")
                         return
                     }
-                    val uid = bodyJson.optString("uid")
                     val sample = try {
                         RelayJson.locationSampleFromJson(bodyJson)
                     } catch (_: Exception) {
                         sendResponse(output, 400, "Bad Request", body = """{"error":"Invalid JSON"}""")
+                        return
+                    }
+                    if (!couple.members.containsKey(uid)) {
+                        sendResponse(output, 403, "Forbidden", body = """{"error":"Not a member of this couple"}""")
                         return
                     }
 
@@ -364,6 +449,11 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
 
                 // Set sharing
                 path.matches(Regex("""^/api/couples/[^/]+/sharing$""")) && method == "POST" -> {
+                    val uid = authUid
+                    if (uid == null) {
+                        sendResponse(output, 401, "Unauthorized", body = """{"error":"Unauthorized"}""")
+                        return
+                    }
                     val coupleId = path.substringAfter("/api/couples/").substringBefore("/sharing")
                     val couple = couplesById[coupleId]
                     if (couple == null) {
@@ -376,14 +466,14 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
                         sendResponse(output, 400, "Bad Request", body = """{"error":"Invalid JSON"}""")
                         return
                     }
-                    val uid = bodyJson.optString("uid")
+                    if (!couple.members.containsKey(uid)) {
+                        sendResponse(output, 403, "Forbidden", body = """{"error":"Not a member of this couple"}""")
+                        return
+                    }
                     val on = bodyJson.optBoolean("sharingOn", true)
 
                     synchronized(couple) {
-                        val member = couple.members[uid]
-                        if (member != null) {
-                            member.sharingOn = on
-                        }
+                        couple.members[uid]?.sharingOn = on
                     }
                     broadcastUpdate(couple)
                     sendResponse(output, 200, "OK", body = """{"status":"ok"}""")
@@ -391,6 +481,11 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
 
                 // Set radius
                 path.matches(Regex("""^/api/couples/[^/]+/radius$""")) && method == "POST" -> {
+                    val uid = authUid
+                    if (uid == null) {
+                        sendResponse(output, 401, "Unauthorized", body = """{"error":"Unauthorized"}""")
+                        return
+                    }
                     val coupleId = path.substringAfter("/api/couples/").substringBefore("/radius")
                     val couple = couplesById[coupleId]
                     if (couple == null) {
@@ -401,6 +496,10 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
                         JSONObject(bodyString)
                     } catch (_: JSONException) {
                         sendResponse(output, 400, "Bad Request", body = """{"error":"Invalid JSON"}""")
+                        return
+                    }
+                    if (!couple.members.containsKey(uid)) {
+                        sendResponse(output, 403, "Forbidden", body = """{"error":"Not a member of this couple"}""")
                         return
                     }
                     val radiusM = bodyJson.optInt("radiusM", 200)
@@ -414,6 +513,11 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
 
                 // Update profile
                 path.matches(Regex("""^/api/couples/[^/]+/profile$""")) && method == "POST" -> {
+                    val uid = authUid
+                    if (uid == null) {
+                        sendResponse(output, 401, "Unauthorized", body = """{"error":"Unauthorized"}""")
+                        return
+                    }
                     val coupleId = path.substringAfter("/api/couples/").substringBefore("/profile")
                     val couple = couplesById[coupleId]
                     if (couple == null) {
@@ -426,16 +530,43 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
                         sendResponse(output, 400, "Bad Request", body = """{"error":"Invalid JSON"}""")
                         return
                     }
-                    val uid = bodyJson.optString("uid")
+                    if (!couple.members.containsKey(uid)) {
+                        sendResponse(output, 403, "Forbidden", body = """{"error":"Not a member of this couple"}""")
+                        return
+                    }
                     val name = bodyJson.optString("name", "User")
                     val colorIndex = bodyJson.optInt("colorIndex", 0)
 
                     synchronized(couple) {
-                        val member = couple.members[uid]
-                        if (member != null) {
-                            member.name = name
-                            member.colorIndex = colorIndex
+                        couple.members[uid]?.let {
+                            it.name = name
+                            it.colorIndex = colorIndex
                         }
+                    }
+                    broadcastUpdate(couple)
+                    sendResponse(output, 200, "OK", body = """{"status":"ok"}""")
+                }
+
+                // Send a nudge (timestamp only; same private member channel)
+                path.matches(Regex("""^/api/couples/[^/]+/nudge$""")) && method == "POST" -> {
+                    val uid = authUid
+                    if (uid == null) {
+                        sendResponse(output, 401, "Unauthorized", body = """{"error":"Unauthorized"}""")
+                        return
+                    }
+                    val coupleId = path.substringAfter("/api/couples/").substringBefore("/nudge")
+                    val couple = couplesById[coupleId]
+                    if (couple == null) {
+                        sendResponse(output, 404, "Not Found", body = """{"error":"Couple not found"}""")
+                        return
+                    }
+                    if (!couple.members.containsKey(uid)) {
+                        sendResponse(output, 403, "Forbidden", body = """{"error":"Not a member of this couple"}""")
+                        return
+                    }
+                    val now = System.currentTimeMillis()
+                    synchronized(couple) {
+                        couple.members[uid]?.nudgeAtMs = now
                     }
                     broadcastUpdate(couple)
                     sendResponse(output, 200, "OK", body = """{"status":"ok"}""")
@@ -502,6 +633,7 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
         put("name", m.name)
         put("colorIndex", m.colorIndex)
         put("sharingOn", m.sharingOn)
+        m.nudgeAtMs?.let { put("nudgeAtMs", it) }
         val batt = m.batteryPct ?: m.lastLocation?.batteryPct
         if (batt != null) {
             put("batteryPct", batt)
@@ -555,28 +687,22 @@ class RelayServer(val requestedPort: Int = 8765) : Closeable {
                 return String(bytes, 0, len, Charsets.UTF_8)
             }
             baos.write(b)
+            if (baos.size() > MAX_HEADER_BYTES) throw IOException("Header line too long")
             prev = b
         }
+        if (baos.size() > MAX_HEADER_BYTES) throw IOException("Header line too long")
         return String(baos.toByteArray(), Charsets.UTF_8)
     }
 
-    private fun parseQueryParams(queryString: String): Map<String, String> {
-        if (queryString.isBlank()) return emptyMap()
-        val map = mutableMapOf<String, String>()
-        for (pair in queryString.split("&")) {
-            val idx = pair.indexOf('=')
-            if (idx > 0) {
-                val key = pair.substring(0, idx)
-                val value = pair.substring(idx + 1)
-                map[key] = value
-            } else if (pair.isNotEmpty()) {
-                map[pair] = ""
-            }
-        }
-        return map
-    }
-
     companion object {
+        /** Pairing invites are valid for 24 hours. */
+        const val CODE_EXPIRY_MS = 24L * 60 * 60 * 1000
+        private const val MAX_HEADER_BYTES = 8 * 1024
+        private const val MAX_HEADERS = 100
+        private const val MAX_BODY_BYTES = 64L * 1024
+        private const val REQUEST_TIMEOUT_MS = 15_000
+        private const val MAX_CONNECTIONS = 128
+
         @JvmStatic
         fun main(args: Array<String>) {
             val port = args.firstOrNull()?.toIntOrNull() ?: 8765

@@ -73,6 +73,15 @@ class WidgetMapperTest {
         assertNull(snap.distanceM)
     }
 
+    @Test fun `fromState maps partner nudge timestamp and name`() {
+        val me = makeProfile("me", 28.644, 77.216)
+        val partner = makeProfile("them", 28.650, 77.216).copy(name = "Nandhini", nudgeAtMs = 123_456L)
+        val state = CoupleState("c1", "ABC123", 200, me, partner)
+        val snap = WidgetMapper.fromState(state)
+        assertEquals("Nandhini", snap.partnerName)
+        assertEquals(123_456L, snap.partnerNudgeAtMs)
+    }
+
     @Test fun `fromState maps isLive true and false correctly`() {
         val me = makeProfile("me", 28.644, 77.216)
         val state = CoupleState("c1", "ABC123", 200, me, null)

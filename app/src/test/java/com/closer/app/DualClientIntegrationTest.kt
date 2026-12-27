@@ -37,8 +37,8 @@ import kotlin.math.abs
  * Verifies two independent client instances ("Dev" and "Nandhini") interacting
  * with LiveRelayBackend and RelayServer in real-time:
  *
- * a) Real 6-Character Pairing Handshake:
- *    - Client A ("Dev", colorIndex 0) creates couple and receives a 6-character code.
+ * a) Real 8-Character Pairing Handshake:
+ *    - Client A ("Dev", colorIndex 0) creates couple and receives an 8-character code.
  *    - Client B ("Nandhini", colorIndex 1) joins with that code.
  *    - Both clients observe shared CoupleState (paired == true, matching coupleId, correct reciprocal partner names).
  *    - Zero mock fallback verification.
@@ -93,7 +93,7 @@ class DualClientIntegrationTest {
         assertTrue("Dev UID should be authenticated and non-empty", devUid.isNotEmpty())
 
         val devCreated = clientA.createCouple(MemberInit(name = "Dev", colorIndex = 0))
-        assertEquals("Pairing code must be exactly 6 characters", 6, devCreated.code.length)
+        assertEquals("Pairing code must be exactly 8 characters", 8, devCreated.code.length)
         assertFalse("Created couple must initially be unpaired", devCreated.paired)
         assertEquals("Dev", devCreated.me.name)
         assertEquals(0, devCreated.me.colorIndex)
@@ -109,7 +109,7 @@ class DualClientIntegrationTest {
             }
         }
 
-        // Client B: Nandhini, colorIndex 1 joins using the 6-character code
+        // Client B: Nandhini, colorIndex 1 joins using the 8-character code
         val nandhiniUid = clientB.ensureAuth()
         assertTrue("Nandhini UID should be authenticated and non-empty", nandhiniUid.isNotEmpty())
         assertNotEquals("Dev and Nandhini must have unique UIDs", devUid, nandhiniUid)

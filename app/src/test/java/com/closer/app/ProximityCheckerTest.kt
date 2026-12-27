@@ -134,6 +134,57 @@ class ProximityCheckerTest {
         assertTrue("was_nearby must be true again", prefs.getBoolean("was_nearby", false))
     }
 
+    private fun quietRangeExcludingNow(): Pair<Int, Int> {
+        val h = java.time.LocalDateTime.now().hour
+        return ((h + 1) % 24) to ((h + 2) % 24)
+    }
+
+    @Test
+    fun `nudge notifies once per new timestamp and ignores stale baseline`() = runBlocking {
+        val (from, to) = quietRangeExcludingNow()
+        container.settings.setQuietHours(from, to)
+        val base = sampleCoupleState(sharingOn = true)
+        val now = System.currentTimeMillis()
+        val snap = WidgetSnapshot(paired = true, distanceM = 5_000.0, nearby = false, paused = false)
+        val shadowNm = Shadows.shadowOf(nm)
+
+        // First observation of an old nudge only records a baseline.
+        val old = base.copy(partner = base.partner!!.copy(nudgeAtMs = now - 60 * 60_000L))
+        ProximityChecker.check(container, old, snap)
+        assertTrue("Stale baseline nudge must not notify", shadowNm.allNotifications.isEmpty())
+
+        // A newer nudge fires.
+        val nudged = base.copy(partner = base.partner!!.copy(nudgeAtMs = now))
+        ProximityChecker.check(container, nudged, snap)
+        assertEquals(1, shadowNm.allNotifications.size)
+
+        // Same timestamp does not fire again.
+        nm.cancelAll()
+        ProximityChecker.check(container, nudged, snap)
+        assertTrue("Same nudge timestamp must not notify twice", shadowNm.allNotifications.isEmpty())
+
+        // Another newer timestamp fires again.
+        val newer = base.copy(partner = base.partner!!.copy(nudgeAtMs = now + 1))
+        ProximityChecker.check(container, newer, snap)
+        assertEquals(1, shadowNm.allNotifications.size)
+    }
+
+    @Test
+    fun `nudge respects quiet hours`() = runBlocking {
+        container.settings.setQuietHours(0, 24)
+        val base = sampleCoupleState(sharingOn = true)
+        val now = System.currentTimeMillis()
+        val snap = WidgetSnapshot(paired = true, distanceM = 5_000.0, nearby = false, paused = false)
+
+        val old = base.copy(partner = base.partner!!.copy(nudgeAtMs = now - 60_000L))
+        ProximityChecker.check(container, old, snap)
+        val nudged = base.copy(partner = base.partner!!.copy(nudgeAtMs = now))
+        ProximityChecker.check(container, nudged, snap)
+
+        val shadowNm = Shadows.shadowOf(nm)
+        assertTrue("Nudge must stay silent during quiet hours", shadowNm.allNotifications.isEmpty())
+    }
+
     @Test
     fun `proximity alert honors quiet hours`() = runBlocking {
         container.settings.setNearAlerts(true)

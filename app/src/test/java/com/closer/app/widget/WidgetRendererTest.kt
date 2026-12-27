@@ -164,6 +164,32 @@ class WidgetRendererTest {
     }
 
     @Test
+    fun `render paired nudge state across all sizes without exceptions`() {
+        val snap = WidgetSnapshot(
+            paired = true,
+            myInitial = "D",
+            partnerInitial = "N",
+            partnerName = "Nandhini",
+            partnerNudgeAtMs = System.currentTimeMillis(),
+            distanceM = 300.0,
+        )
+        for (size in WidgetSize.values()) {
+            val rv = WidgetRenderer.remoteViews(context, snap, size)
+            assertNotNull(rv)
+        }
+    }
+
+    @Test
+    fun `snapshotStore round trips partner nudge fields`() {
+        val store = SnapshotStore(context)
+        val snap = WidgetSnapshot(paired = true, partnerName = "Nandhini", partnerNudgeAtMs = 987_654L)
+        store.save(snap)
+        val loaded = store.load()
+        assertEquals("Nandhini", loaded.partnerName)
+        assertEquals(987_654L, loaded.partnerNudgeAtMs)
+    }
+
+    @Test
     fun `snapshotStore serializes and restores isLive`() {
         val store = SnapshotStore(context)
         val snapLive = WidgetSnapshot(paired = true, distanceM = 300.0, isLive = true)

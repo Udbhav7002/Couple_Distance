@@ -35,6 +35,8 @@ class SnapshotStore(context: Context) {
         put("refreshing", s.refreshing)
         put("paused", s.paused)
         put("isLive", s.isLive)
+        put("partnerName", s.partnerName)
+        s.partnerNudgeAtMs?.let { put("partnerNudgeAtMs", it) }
     }
 
     private fun fromJson(j: JSONObject) = WidgetSnapshot(
@@ -52,5 +54,7 @@ class SnapshotStore(context: Context) {
         refreshing = j.optBoolean("refreshing", false),
         paused = j.optBoolean("paused", false),
         isLive = j.optBoolean("isLive", false),
+        partnerName = j.optString("partnerName", ""),
+        partnerNudgeAtMs = if (j.has("partnerNudgeAtMs")) j.getLong("partnerNudgeAtMs") else null,
     )
 }

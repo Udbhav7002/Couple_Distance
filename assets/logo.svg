@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="512" height="512" role="img" aria-label="Closer logo">
+  <defs>
+    <clipPath id="squircle">
+      <rect width="256" height="256" rx="60"/>
+    </clipPath>
+    <linearGradient id="ink" x1="0" y1="0" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#171A2E"/>
+      <stop offset="0.5" stop-color="#0B0D15"/>
+      <stop offset="1" stop-color="#06070A"/>
+    </linearGradient>
+    <radialGradient id="roseGlow" cx="38" cy="34" r="152" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FF375F" stop-opacity="0.5"/>
+      <stop offset="0.42" stop-color="#FF375F" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#FF375F" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="violetGlow" cx="222" cy="62" r="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6C63FF" stop-opacity="0.4"/>
+      <stop offset="0.45" stop-color="#6C63FF" stop-opacity="0.11"/>
+      <stop offset="1" stop-color="#6C63FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="emberGlow" cx="128" cy="258" r="150" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FF8A5C" stop-opacity="0.32"/>
+      <stop offset="0.45" stop-color="#FF8A5C" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#FF8A5C" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="beadHalo" cx="128" cy="128" r="72" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FF375F" stop-opacity="0.34"/>
+      <stop offset="0.45" stop-color="#FF7A9C" stop-opacity="0.1"/>
+      <stop offset="1" stop-color="#FF375F" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="lensGlassLeft" cx="76" cy="116" r="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="0.55" stop-color="#FFE3EA" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.02"/>
+    </radialGradient>
+    <radialGradient id="lensGlassRight" cx="161" cy="116" r="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="0.55" stop-color="#FFE3EA" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.02"/>
+    </radialGradient>
+    <linearGradient id="lensStroke" x1="50" y1="92" x2="206" y2="164" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#FFDCE5"/>
+    </linearGradient>
+    <linearGradient id="bridgeStroke" x1="111" y1="128" x2="145" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#FFE3EA"/>
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#squircle)">
+    <rect width="256" height="256" fill="url(#ink)"/>
+    <rect width="256" height="256" fill="url(#roseGlow)"/>
+    <rect width="256" height="256" fill="url(#violetGlow)"/>
+    <rect width="256" height="256" fill="url(#emberGlow)"/>
+    <rect width="256" height="256" fill="url(#beadHalo)"/>
+
+    <!-- Glass lens interiors -->
+    <circle cx="85.3" cy="128" r="35.5" fill="url(#lensGlassLeft)"/>
+    <circle cx="170.7" cy="128" r="35.5" fill="url(#lensGlassRight)"/>
+
+    <!-- Bridge and spectacles -->
+    <line x1="111.3" y1="128" x2="144.7" y2="128" stroke="url(#bridgeStroke)" stroke-width="11.8" stroke-linecap="round"/>
+    <circle cx="85.3" cy="128" r="28.4" fill="none" stroke="url(#lensStroke)" stroke-width="14.2"/>
+    <circle cx="170.7" cy="128" r="28.4" fill="none" stroke="url(#lensStroke)" stroke-width="14.2"/>
+
+    <!-- Rose bead with soft halo and specular highlight -->
+    <circle cx="128" cy="128" r="27" fill="url(#beadHalo)"/>
+    <circle cx="128" cy="128" r="9.5" fill="#FF375F"/>
+    <circle cx="125.2" cy="125.2" r="2.2" fill="#FFFFFF" fill-opacity="0.35"/>
+  </g>
+
+  <rect x="1" y="1" width="254" height="254" rx="59" fill="none" stroke="#FFFFFF" stroke-opacity="0.1" stroke-width="2"/>
+</svg>

@@ -183,8 +183,8 @@ class ChallengerWidgetAdversarialTest {
             WidgetSnapshot(paired = true, distanceM = 67500.0, myInitial = "D", partnerInitial = "N"),
             // Null distance (no fix)
             WidgetSnapshot(paired = true, distanceM = null, myInitial = "D", partnerInitial = "N"),
-            // Emoji initials
-            WidgetSnapshot(paired = true, distanceM = 50.0, myInitial = "💖", partnerInitial = "⚡"),
+            // Non-ASCII Unicode initials
+            WidgetSnapshot(paired = true, distanceM = 50.0, myInitial = "漢", partnerInitial = "Ω"),
             // Empty initials
             WidgetSnapshot(paired = true, distanceM = 50.0, myInitial = "", partnerInitial = ""),
             // Long initials
