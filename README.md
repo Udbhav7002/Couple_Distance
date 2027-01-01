@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Udbhav7002/Couple_Distance/releases/latest/download/Closer-v2.0.1.apk"><strong>Download latest APK (v2.0.1)</strong></a>
+  <a href="https://github.com/Udbhav7002/Couple_Distance/releases/latest/download/Closer-v2.0.2.apk"><strong>Download latest APK (v2.0.2)</strong></a>
 </p>
 
 Two frosted lenses on your Android home screen — your initials and your partner's — joined by a bridge line with the live distance sitting on it like a bead, shaped like a pair of spectacles. Battery-friendly, private, and zero cloud lock-in. When you cross within range (100 m / 200 m / 500 m), you both get a gentle nudge to meet up.
@@ -28,7 +28,7 @@ Two frosted lenses on your Android home screen — your initials and your partne
 
 ### Via ADB (direct download and install)
 ```bash
-curl -sL https://github.com/Udbhav7002/Couple_Distance/releases/latest/download/Closer-v2.0.1.apk -o closer.apk && adb install -r closer.apk
+curl -sL https://github.com/Udbhav7002/Couple_Distance/releases/latest/download/Closer-v2.0.2.apk -o closer.apk && adb install -r closer.apk
 ```
 
 ### From source (developer install)

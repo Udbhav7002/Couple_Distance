@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -118,6 +119,8 @@ fun SettingsSheet(
     val quietTo by vm.quietTo.collectAsState()
     val couple by vm.couple.collectAsState()
     val health by vm.connectionHealth.collectAsState()
+    val availableUpdate by vm.availableUpdate.collectAsState()
+    val checkingUpdate by vm.checkingUpdate.collectAsState()
 
     var editName by rememberSaveable { mutableStateOf(name) }
     var editColor by rememberSaveable { mutableIntStateOf(color) }
@@ -536,6 +539,50 @@ fun SettingsSheet(
                     contentColor = c.dangerSoft,
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // ---- App updates ----
+            CloserCard(modifier = Modifier.fillMaxWidth(), contentPadding = 16.dp) {
+                val update = availableUpdate
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconTile(icon = Icons.Rounded.SystemUpdate, tint = if (update != null) c.roseSoft else c.violetSoft, size = 38.dp, iconSize = 19.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (update != null) "Update available · v${update.version}" else "Closer v${com.closer.app.BuildConfig.VERSION_NAME}",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.textPrimary,
+                        )
+                        Text(
+                            text = if (update != null) "Tap below to get the latest release" else "Checks GitHub Releases automatically",
+                            fontSize = 12.sp,
+                            color = c.textSecondary,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                if (update != null) {
+                    GlowButton(
+                        text = "Download v${update.version}",
+                        onClick = { vm.openUpdate(update) },
+                        icon = Icons.Rounded.SystemUpdate,
+                        height = 46.dp,
+                    )
+                } else {
+                    FrostedButton(
+                        text = if (checkingUpdate) "Checking…" else "Check for updates",
+                        enabled = !checkingUpdate,
+                        onClick = {
+                            vm.checkForUpdates { msg ->
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        height = 46.dp,
+                    )
+                }
             }
 
             Spacer(Modifier.height(14.dp))

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SnackbarHost
@@ -77,6 +78,7 @@ import com.closer.app.ui.components.CloserCard
 import com.closer.app.ui.components.CloserMark
 import com.closer.app.ui.components.Eyebrow
 import com.closer.app.ui.components.FrostedButton
+import com.closer.app.ui.components.GhostButton
 import com.closer.app.ui.components.GlowButton
 import com.closer.app.ui.components.PulseDot
 import com.closer.app.ui.components.Reveal
@@ -98,6 +100,7 @@ fun HomeScreen(vm: AppViewModel) {
     val error by vm.lastError.collectAsState()
     val notice by vm.statusNotice.collectAsState()
     val health by vm.connectionHealth.collectAsState()
+    val availableUpdate by vm.availableUpdate.collectAsState()
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -161,6 +164,15 @@ fun HomeScreen(vm: AppViewModel) {
                             .verticalScroll(rememberScrollState())
                             .padding(horizontal = 20.dp),
                     ) {
+                        val update = availableUpdate
+                        if (update != null) {
+                            UpdateAvailableBanner(
+                                version = update.version,
+                                onUpdate = { vm.openUpdate(update) },
+                                onLater = { vm.dismissUpdate() },
+                            )
+                            Spacer(Modifier.height(14.dp))
+                        }
                         when {
                             hasPairing == false -> NotPairedContent(vm)
                             state == null -> ConnectingContent(vm, refreshing)
@@ -228,6 +240,50 @@ private fun CloserSnackbar(message: String) {
             color = Color.White,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
+    }
+}
+
+@Composable
+private fun UpdateAvailableBanner(
+    version: String,
+    onUpdate: () -> Unit,
+    onLater: () -> Unit,
+) {
+    val c = CloserThemeDefaults.colors
+    CloserCard(modifier = Modifier.fillMaxWidth(), accent = true, contentPadding = 16.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconTile(icon = Icons.Rounded.SystemUpdate, tint = c.roseSoft, size = 38.dp, iconSize = 19.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Update available · v$version",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.textPrimary,
+                )
+                Text(
+                    text = "Tap Update to download the latest APK",
+                    fontSize = 12.sp,
+                    color = c.textSecondary,
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GhostButton(
+                text = "Later",
+                onClick = onLater,
+                contentColor = c.textSecondary,
+                modifier = Modifier.weight(1f),
+            )
+            GlowButton(
+                text = "Update",
+                onClick = onUpdate,
+                icon = Icons.Rounded.SystemUpdate,
+                height = 44.dp,
+                modifier = Modifier.weight(1.3f),
+            )
+        }
     }
 }
 

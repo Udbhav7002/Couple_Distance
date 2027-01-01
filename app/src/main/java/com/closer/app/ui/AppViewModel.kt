@@ -26,6 +26,9 @@ import com.closer.app.location.LiveModeService
 import com.closer.app.location.LocationEngine
 import com.closer.app.notify.ProximityChecker
 import com.closer.app.refresh.Refresher
+import com.closer.app.BuildConfig
+import com.closer.app.util.AppUpdate
+import com.closer.app.util.UpdateChecker
 import com.closer.app.util.suspendRunCatching
 import com.closer.app.widget.SpectaclesWidgetProvider
 import com.closer.app.widget.WidgetMapper
@@ -113,6 +116,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _pendingDeepLinkCode = MutableStateFlow<String?>(null)
     val pendingDeepLinkCode: StateFlow<String?> = _pendingDeepLinkCode.asStateFlow()
 
+    val availableUpdate = MutableStateFlow<AppUpdate?>(null)
+    val checkingUpdate = MutableStateFlow(false)
+
     private val diagnosticsRefreshTick = MutableStateFlow(0)
     private var activeRefreshJob: kotlinx.coroutines.Job? = null
 
@@ -136,6 +142,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun clearError() { lastError.value = null }
     fun clearNotice() { statusNotice.value = null }
     fun clearAuthFeedback() { authError.value = null; authNotice.value = null }
+
+    fun dismissUpdate() {
+        availableUpdate.value?.let { UpdateChecker.dismiss(context, it.version) }
+        availableUpdate.value = null
+    }
+
+    fun openUpdate(update: AppUpdate): Boolean = UpdateChecker.openDownload(context, update)
+
+    fun checkForUpdates(onFeedback: ((String) -> Unit)? = null) = viewModelScope.launch {
+        checkingUpdate.value = true
+        try {
+            when (val res = UpdateChecker.check(context, BuildConfig.VERSION_NAME, force = true)) {
+                is UpdateChecker.CheckResult.Available -> {
+                    availableUpdate.value = res.update
+                    onFeedback?.invoke("Update v${res.update.version} available")
+                }
+                UpdateChecker.CheckResult.UpToDate -> {
+                    availableUpdate.value = null
+                    onFeedback?.invoke("You're up to date (v${BuildConfig.VERSION_NAME})")
+                }
+                UpdateChecker.CheckResult.Failed -> {
+                    onFeedback?.invoke("Could not check for updates")
+                }
+            }
+        } finally {
+            checkingUpdate.value = false
+        }
+    }
     fun consumeDeepLinkCode() {
         _pendingDeepLinkCode.value = null
         if (statusNotice.value?.startsWith("Invite code ") == true) {
@@ -148,6 +182,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val guest = c.settings.guestRelayMode.first()
             if (guest && !authManager.firebaseAvailable) {
                 authManager.restoreGuestRelay()
+            }
+        }
+
+        viewModelScope.launch {
+            when (val res = UpdateChecker.check(context, BuildConfig.VERSION_NAME, force = false)) {
+                is UpdateChecker.CheckResult.Available -> availableUpdate.value = res.update
+                else -> Unit
             }
         }
 
