@@ -131,19 +131,19 @@ class Notifier(private val context: Context) {
         runCatching { NotificationManagerCompat.from(context).notify(ID_RESUME, n) }
     }
 
-    /** The subtle ongoing notification required by Live-mode foreground service. */
-    fun live(partnerName: String): android.app.Notification {
+    /** Minimal ongoing notification required by Live-mode foreground service. */
+    fun live(@Suppress("UNUSED_PARAMETER") partnerName: String = ""): android.app.Notification {
         val pi = PendingIntent.getActivity(
             context, 1,
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val cleanPartner = partnerName.trim().takeUnless { it.isEmpty() || it == "?" } ?: "your partner"
         return NotificationCompat.Builder(context, CH_LIVE)
             .setSmallIcon(R.drawable.ic_stat_closer)
             .setContentTitle(context.getString(R.string.notif_live_title))
-            .setContentText(context.getString(R.string.notif_live_text, cleanPartner))
             .setOngoing(true)
+            .setSilent(true)
+            .setShowWhen(false)
             .setContentIntent(pi)
             .build()
     }

@@ -70,10 +70,11 @@ class LiveRelayBackend(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val authMutex = Mutex()
     @Volatile private var dynamicBaseUrl: String? = null
+    @Volatile private var cachedBaseUrl: String? = null
     @Volatile private var cachedUid: String? = null
     @Volatile private var cachedToken: String? = null
     @Volatile private var _linkState: BackendLinkState = BackendLinkState.IDLE
-    @Volatile private var networkWakeSignal: CompletableDeferred<Unit> = CompletableDeferred()
+    private val networkWaiters = java.util.concurrent.CopyOnWriteArraySet<CompletableDeferred<Unit>>()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val localUpdateSignals = MutableSharedFlow<String>(extraBufferCapacity = 32)
@@ -126,8 +127,14 @@ class LiveRelayBackend(
 
     init {
         if (context != null) {
+            dynamicBaseUrl = prefs?.getString(LAST_RELAY_URL_KEY, null)
             val settings = SettingsStore(context)
-            scope.launch { settings.relayUrl.collect { dynamicBaseUrl = it } }
+            scope.launch {
+                settings.relayUrl.collect { url ->
+                    dynamicBaseUrl = url
+                    prefs?.edit()?.putString(LAST_RELAY_URL_KEY, url)?.apply()
+                }
+            }
             registerNetworkCallback(context.applicationContext)
         }
         // Touch lazy outbox once so pendingCount is accurate immediately.
@@ -152,8 +159,9 @@ class LiveRelayBackend(
             val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    val current = networkWakeSignal
-                    if (!current.isCompleted) current.complete(Unit)
+                    for (waiter in networkWaiters) {
+                        if (!waiter.isCompleted) waiter.complete(Unit)
+                    }
                 }
             }
             cm.registerDefaultNetworkCallback(cb)
@@ -179,8 +187,14 @@ class LiveRelayBackend(
         }
         val waitMs = baseMs.coerceIn(BASE_BACKOFF_MS, MAX_RETRY_AFTER_MS)
         val signal = CompletableDeferred<Unit>()
-        networkWakeSignal = signal
-        withTimeoutOrNull(waitMs) { signal.await() }
+        networkWaiters.add(signal)
+        try {
+            // Close the race where connectivity returned right before registering the waiter.
+            if (retryAfterMs == null && isDeviceOnline()) return
+            withTimeoutOrNull(waitMs) { signal.await() }
+        } finally {
+            networkWaiters.remove(signal)
+        }
     }
 
     // ---- ntfy helpers ----
@@ -216,41 +230,49 @@ class LiveRelayBackend(
         }
     }
 
+    private data class NtfyMsg(val serverTimeSec: Long, val payload: JSONObject)
+
     private fun pollNtfyMessages(
         topic: String,
         code: String,
         since: String = "all",
         trackLast: Boolean = false,
-    ): List<JSONObject> {
+    ): List<NtfyMsg> {
         val request = Request.Builder().url("$baseUrl/$topic/json?poll=1&since=$since").get().build()
-        val list = mutableListOf<JSONObject>()
+        val list = mutableListOf<NtfyMsg>()
         var newest = 0L
+        var rateLimitedRetryMs: Long? = null
         runCatching {
             okHttpClient.newCall(request).execute().use { resp ->
                 if (resp.code == 429) {
+                    val retrySec = resp.header("Retry-After")?.toLongOrNull() ?: 15L
+                    rateLimitedRetryMs = (retrySec * 1000L).coerceIn(2_000L, MAX_RETRY_AFTER_MS)
                     _linkState = BackendLinkState.RATE_LIMITED
-                    return emptyList()
+                    return@use
                 }
-                if (!resp.isSuccessful) return emptyList()
-                val source = resp.body?.source() ?: return emptyList()
+                if (!resp.isSuccessful) return@use
+                val source = resp.body?.source() ?: return@use
                 while (true) {
                     val line = source.readUtf8Line() ?: break
                     val obj = runCatching { JSONObject(line) }.getOrNull() ?: continue
                     if (obj.optString("event") == "message") {
                         val t = obj.optLong("time", 0L)
                         if (t > newest) newest = t
-                        decodeNtfyPayload(obj.optString("message"), code, topic)?.let(list::add)
+                        decodeNtfyPayload(obj.optString("message"), code, topic)?.let {
+                            list.add(NtfyMsg(t, it))
+                        }
                     }
                 }
             }
         }
+        rateLimitedRetryMs?.let { throw RelayRateLimitException(it) }
         if (trackLast && newest > 0L) mergeMessageTime(topic, newest)
         return list
     }
 
     private fun mergeMessageTime(topic: String, timeSec: Long) {
-        lastMessageTimes.merge(topic, timeSec, ::maxOf)
-        statePrefs?.edit()?.putLong(cursorKey(topic), timeSec)?.apply()
+        val merged = lastMessageTimes.merge(topic, timeSec, ::maxOf) ?: timeSec
+        statePrefs?.edit()?.putLong(cursorKey(topic), merged)?.apply()
     }
 
     private fun stateFor(topic: String, code: String): NtfyState = synchronized(stateMapLock) {
@@ -285,19 +307,37 @@ class LiveRelayBackend(
 
     // ---- Shared HTTP / outbox ----
 
-    private suspend fun postRelay(path: String, body: JSONObject) {
+    private suspend fun invalidateRelayToken(url: String) = authMutex.withLock {
+        if (cachedBaseUrl == url) cachedToken = null
+        prefs?.edit()?.remove("token@$url")?.apply()
+    }
+
+    private suspend fun postRelay(path: String, body: JSONObject, retriedAuth: Boolean = false) {
+        val activeUrl = baseUrl
         val request = Request.Builder()
-            .url("$baseUrl$path")
+            .url("$activeUrl$path")
             .header("Authorization", authHeader())
             .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
+        var retryAuth = false
         okHttpClient.newCall(request).execute().use { resp ->
+            if (resp.code == 401 && !retriedAuth) {
+                retryAuth = true
+                return@use
+            }
             if (resp.code == 429) {
                 val retrySec = resp.header("Retry-After")?.toLongOrNull() ?: 15L
                 _linkState = BackendLinkState.RATE_LIMITED
                 throw RelayRateLimitException((retrySec * 1000L).coerceIn(2_000L, MAX_RETRY_AFTER_MS))
             }
+            if (resp.code in 400..499) {
+                throw RelayPermanentException("Relay rejected ${resp.code} on $path")
+            }
             if (!resp.isSuccessful) throw IOException("Relay error ${resp.code} on $path")
+        }
+        if (retryAuth) {
+            invalidateRelayToken(activeUrl)
+            postRelay(path, body, retriedAuth = true)
         }
     }
 
@@ -309,6 +349,7 @@ class LiveRelayBackend(
         relayPayload: JSONObject,
         queuedMessage: String,
     ): Unit = withContext(Dispatchers.IO) {
+        val activeUrl = baseUrl
         if (isNtfy) {
             val cleanCode = coupleId.removePrefix("c_")
             val topic = ntfyTopic(cleanCode)
@@ -316,7 +357,9 @@ class LiveRelayBackend(
             try {
                 postNtfy(topic, cleanCode, ntfyPayload)
             } catch (e: IOException) {
-                outbox.enqueue(coupleId, kind, ntfyPayload)
+                if (e !is RelayPermanentException) {
+                    outbox.enqueue(coupleId, kind, ntfyPayload, targetBaseUrl = activeUrl)
+                }
                 throw QueuedOfflineException(queuedMessage, e)
             }
             return@withContext
@@ -324,13 +367,16 @@ class LiveRelayBackend(
         try {
             postRelay(relayPath, relayPayload)
         } catch (e: IOException) {
-            outbox.enqueue(coupleId, kind, relayPayload)
+            if (e !is RelayPermanentException) {
+                outbox.enqueue(coupleId, kind, relayPayload, targetBaseUrl = activeUrl)
+            }
             throw e
         }
     }
 
     override suspend fun flushOutbox(coupleId: String, uid: String) = withContext(Dispatchers.IO) {
-        outbox.flush { targetCouple, kind, payload ->
+        val activeUrl = baseUrl
+        val rateLimited = outbox.flush(activeBaseUrl = activeUrl) { targetCouple, kind, payload ->
             when {
                 isNtfy -> {
                     val code = targetCouple.removePrefix("c_")
@@ -343,34 +389,42 @@ class LiveRelayBackend(
                 kind == "nudge" -> postRelay("/api/couples/$targetCouple/nudge", payload)
             }
         }
-        Unit
+        if (rateLimited) _linkState = BackendLinkState.RATE_LIMITED
     }
 
     // ---- Auth & pairing ----
 
     override suspend fun ensureAuth(): String = authMutex.withLock {
         withContext(Dispatchers.IO) {
-            cachedUid?.let { uid -> if (isNtfy || cachedToken != null) return@withContext uid }
+            val activeUrl = baseUrl
+            val ntfy = runCatching { URI(activeUrl).host }.getOrNull()
+                ?.equals("ntfy.sh", ignoreCase = true) == true
+            if (cachedBaseUrl == activeUrl) {
+                cachedUid?.let { uid -> if (ntfy || cachedToken != null) return@withContext uid }
+            }
 
-            val uidKey = if (isNtfy) "uid" else "uid@$baseUrl"
-            val tokenKey = "token@$baseUrl"
+            val uidKey = if (ntfy) "uid" else "uid@$activeUrl"
+            val tokenKey = "token@$activeUrl"
             val existingUid = prefs?.getString(uidKey, null)
             val existingToken = prefs?.getString(tokenKey, null)
-            if (!existingUid.isNullOrEmpty() && (isNtfy || !existingToken.isNullOrEmpty())) {
+            if (!existingUid.isNullOrEmpty() && (ntfy || !existingToken.isNullOrEmpty())) {
+                cachedBaseUrl = activeUrl
                 cachedUid = existingUid
-                if (!isNtfy) cachedToken = existingToken
+                cachedToken = if (ntfy) null else existingToken
                 return@withContext existingUid
             }
 
-            if (isNtfy) {
+            if (ntfy) {
                 val generated = "user-" + UUID.randomUUID().toString().take(12)
                 prefs?.edit()?.putString(uidKey, generated)?.apply()
+                cachedBaseUrl = activeUrl
                 cachedUid = generated
+                cachedToken = null
                 return@withContext generated
             }
 
             val auth = try {
-                val request = Request.Builder().url("$baseUrl/api/auth").post("{}".toRequestBody(JSON_MEDIA_TYPE)).build()
+                val request = Request.Builder().url("$activeUrl/api/auth").post("{}".toRequestBody(JSON_MEDIA_TYPE)).build()
                 okHttpClient.newCall(request).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
                     val j = JSONObject(resp.body?.string() ?: "{}")
@@ -380,9 +434,10 @@ class LiveRelayBackend(
                 }
             } catch (_: IOException) {
                 null
-            } ?: throw IOException("Relay authentication failed at $baseUrl")
+            } ?: throw IOException("Relay authentication failed at $activeUrl")
 
             prefs?.edit()?.putString(uidKey, auth.first)?.putString(tokenKey, auth.second)?.apply()
+            cachedBaseUrl = activeUrl
             cachedUid = auth.first
             cachedToken = auth.second
             auth.first
@@ -448,26 +503,30 @@ class LiveRelayBackend(
         val cleanCode = code.trim().uppercase()
         if (isNtfy) {
             val topic = ntfyTopic(cleanCode)
-            var messages = emptyList<JSONObject>()
+            var messages = emptyList<NtfyMsg>()
             for (attempt in 1..6) {
-                messages = pollNtfyMessages(topic, cleanCode)
-                if (messages.any { it.optString("action") == "create" }) break
+                messages = runCatching { pollNtfyMessages(topic, cleanCode) }.getOrElse { emptyList() }
+                if (messages.any { it.payload.optString("action") == "create" }) break
                 delay(400)
             }
-            val createMsg = messages.firstOrNull { it.optString("action") == "create" }
+            val createMsg = messages.firstOrNull { it.payload.optString("action") == "create" }?.payload
                 ?: throw PairingException("No couple found for code $cleanCode")
             val createdAt = createMsg.optLong("createdAt", 0L)
             if (createdAt > 0 && System.currentTimeMillis() - createdAt > 24 * 3600 * 1000L) {
                 throw PairingException("This pairing code has expired. Ask your partner to create a new couple.")
             }
 
+            // Fold message history so a previous partner who unpaired frees the slot.
+            val folded = NtfyState(cleanCode)
+            messages.forEach { folded.apply(it.payload, it.serverTimeSec) }
+            val activeJoinerUid = folded.joiner?.uid
             val creatorUid = createMsg.optString("uid")
-            val otherJoiner = messages.firstOrNull {
-                it.optString("action") == "join" && it.optString("uid") != creatorUid && it.optString("uid") != uid
+            if (activeJoinerUid != null && activeJoinerUid != uid) {
+                throw PairingException("That couple already has two members")
             }
-            if (otherJoiner != null) throw PairingException("That couple already has two members")
 
             val coupleId = "c_$cleanCode"
+            val now = System.currentTimeMillis()
             val joinBody = JSONObject().apply {
                 put("action", "join")
                 put("coupleId", coupleId)
@@ -475,25 +534,28 @@ class LiveRelayBackend(
                 put("uid", uid)
                 put("name", me.name)
                 put("colorIndex", me.colorIndex)
+                put("updatedAtMs", now)
                 me.avatarId?.takeIf(String::isNotBlank)?.let { put("avatarId", it) }
             }
-            postNtfy(topic, cleanCode, joinBody)
+            if (uid != creatorUid) {
+                postNtfy(topic, cleanCode, joinBody)
+            }
 
             val state = stateFor(topic, cleanCode)
-            messages.forEach(state::apply)
-            state.apply(joinBody)
+            messages.forEach { state.apply(it.payload, it.serverTimeSec) }
+            if (uid != creatorUid) state.apply(joinBody)
             persistState(topic, state)
 
-            return@withContext CoupleState(
+            return@withContext state.build(coupleId, uid) ?: CoupleState(
                 coupleId = coupleId,
                 code = cleanCode,
                 radiusM = createMsg.optInt("radiusM", 200),
                 me = MemberProfile(uid = uid, name = me.name, colorIndex = me.colorIndex, avatarId = me.avatarId),
-                partner = MemberProfile(
+                partner = if (uid == creatorUid) null else MemberProfile(
                     uid = creatorUid,
                     name = createMsg.optString("name"),
                     colorIndex = createMsg.optInt("colorIndex"),
-                    avatarId = createMsg.optString("avatarId").takeIf(String::isNotBlank),
+                    avatarId = if (createMsg.isNull("avatarId")) null else createMsg.optString("avatarId").takeIf(String::isNotBlank),
                 ),
             )
         }
@@ -513,7 +575,7 @@ class LiveRelayBackend(
         okHttpClient.newCall(request).execute().use { resp ->
             val respStr = resp.body?.string() ?: ""
             if (!resp.isSuccessful) {
-                val err = runCatching { JSONObject(respStr).optString("error") }.getOrNull()
+                val err = runCatching { JSONObject(respStr).optString("error").takeIf(String::isNotBlank) }.getOrNull()
                 throw PairingException(err ?: "Failed to join couple: ${resp.code}")
             }
             RelayJson.coupleStateFromJson(JSONObject(respStr))
@@ -536,12 +598,17 @@ class LiveRelayBackend(
                 }
                 try {
                     _linkState = if (isDeviceOnline()) BackendLinkState.CONNECTING else BackendLinkState.OFFLINE
-                    suspendRunCatching {
-                        pollNtfyMessages(topic, cleanCode, resumeCursor(topic), trackLast = true).forEach(state::apply)
+                    val initialPoll = suspendRunCatching {
+                        pollNtfyMessages(topic, cleanCode, resumeCursor(topic), trackLast = true)
+                            .forEach { state.apply(it.payload, it.serverTimeSec) }
                         persistState(topic, state)
                     }
                     state.build(coupleId, myUid)?.let { send(it) }
                     if (!currentCoroutineContext().isActive) return@channelFlow
+                    val pollErr = initialPoll.exceptionOrNull()
+                    if (pollErr is RelayRateLimitException) {
+                        backoffWait(0, pollErr.retryAfterMs)
+                    }
 
                     streamSse(
                         coupleId = coupleId,
@@ -555,10 +622,11 @@ class LiveRelayBackend(
                         onData = { data ->
                             val ntfyObj = runCatching { JSONObject(data) }.getOrNull() ?: return@streamSse
                             if (ntfyObj.optString("event") != "message") return@streamSse
-                            ntfyObj.optLong("time", 0L).takeIf { it > 0L }?.let { mergeMessageTime(topic, it) }
+                            val serverTime = ntfyObj.optLong("time", 0L)
                             val payloadObj = decodeNtfyPayload(ntfyObj.optString("message"), cleanCode, topic) ?: return@streamSse
-                            state.apply(payloadObj)
+                            state.apply(payloadObj, serverTimeSec = serverTime)
                             persistState(topic, state)
+                            if (serverTime > 0L) mergeMessageTime(topic, serverTime)
                             state.build(coupleId, myUid)?.let { send(it) }
                         },
                     )
@@ -616,6 +684,11 @@ class LiveRelayBackend(
                 try {
                     call.execute().use { resp ->
                         activeResponse = resp
+                        if (resp.code == 401 && !isNtfy) {
+                            invalidateRelayToken(baseUrl)
+                            _linkState = BackendLinkState.RECONNECTING
+                            return@use
+                        }
                         if (resp.code == 429) {
                             val sec = resp.header("Retry-After")?.toLongOrNull() ?: 15L
                             retryAfterMs = (sec * 1000L).coerceIn(2_000L, MAX_RETRY_AFTER_MS)
@@ -657,15 +730,26 @@ class LiveRelayBackend(
         }
     }
 
-    private suspend fun fetchCoupleSnapshot(coupleId: String, myUid: String): CoupleState? {
+    private suspend fun fetchCoupleSnapshot(coupleId: String, myUid: String, retriedAuth: Boolean = false): CoupleState? {
+        val activeUrl = baseUrl
         val request = Request.Builder()
-            .url("$baseUrl/api/couples/$coupleId?uid=$myUid")
+            .url("$activeUrl/api/couples/$coupleId?uid=$myUid")
             .header("Authorization", authHeader())
             .get()
             .build()
-        return okHttpClient.newCall(request).execute().use { resp ->
+        var retryAuth = false
+        val state = okHttpClient.newCall(request).execute().use { resp ->
+            if (resp.code == 401 && !retriedAuth) {
+                retryAuth = true
+                return@use null
+            }
             if (resp.isSuccessful) resp.body?.string()?.let { RelayJson.coupleStateFromJson(JSONObject(it)) } else null
         }
+        if (retryAuth) {
+            invalidateRelayToken(activeUrl)
+            return fetchCoupleSnapshot(coupleId, myUid, retriedAuth = true)
+        }
+        return state
     }
 
     // ---- Writes ----
@@ -693,13 +777,14 @@ class LiveRelayBackend(
     }
 
     override suspend fun setRadius(coupleId: String, radiusM: Int) {
+        val uid = runCatching { ensureAuth() }.getOrNull() ?: cachedUid
         val now = System.currentTimeMillis()
         sendWrite(
             coupleId = coupleId,
             kind = "radius",
             ntfyPayload = JSONObject().apply {
                 put("action", "radius")
-                cachedUid?.let { put("uid", it) }
+                uid?.let { put("uid", it) }
                 put("radiusM", radiusM)
                 put("updatedAtMs", now)
             },
@@ -752,6 +837,7 @@ class LiveRelayBackend(
     }
 
     override suspend fun unpair(coupleId: String, uid: String): Unit = withContext(Dispatchers.IO) {
+        outbox.removeForCouple(coupleId)
         if (isNtfy) {
             val cleanCode = coupleId.removePrefix("c_")
             val topic = ntfyTopic(cleanCode)
@@ -772,13 +858,18 @@ class LiveRelayBackend(
     override suspend fun deleteUserData(coupleId: String?, uid: String) {
         if (!coupleId.isNullOrBlank()) unpair(coupleId, uid)
         outbox.clear()
+        synchronized(stateMapLock) { ntfyStates.clear() }
+        lastMessageTimes.clear()
+        statePrefs?.edit()?.clear()?.apply()
         prefs?.edit()?.clear()?.apply()
+        cachedBaseUrl = null
         cachedUid = null
         cachedToken = null
     }
 
     companion object {
         private const val OUTBOX_KEY = "pending_outbox"
+        private const val LAST_RELAY_URL_KEY = "last_relay_url"
         private const val MAX_CACHED_TOPICS = 8
         private const val MAX_OUTBOX_ITEMS = 12
         private const val BASE_BACKOFF_MS = 1_000L

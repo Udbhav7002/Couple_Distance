@@ -34,6 +34,9 @@ android {
             storePassword = keystoreProps.getProperty("storePassword")
             keyAlias = keystoreProps.getProperty("keyAlias")
             keyPassword = keystoreProps.getProperty("keyPassword")
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
         }
     } else null
 
@@ -41,11 +44,18 @@ android {
         applicationId = "com.closer.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "2.0.0"
+        versionCode = 8
+        versionName = "2.0.1"
     }
 
     buildTypes {
+        debug {
+            // Keep debug installs isolated from release APKs so they can never trigger
+            // INSTALL_FAILED_UPDATE_INCOMPATIBLE across profiles (main / Work / Private space).
+            // Note: register com.closer.app.debug in Firebase if using google-services.json.
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

@@ -114,6 +114,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val pendingDeepLinkCode: StateFlow<String?> = _pendingDeepLinkCode.asStateFlow()
 
     private val diagnosticsRefreshTick = MutableStateFlow(0)
+    private var activeRefreshJob: kotlinx.coroutines.Job? = null
 
     /** Polls system diagnostics ONLY while a UI collector is subscribed (zero background churn). */
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -135,7 +136,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun clearError() { lastError.value = null }
     fun clearNotice() { statusNotice.value = null }
     fun clearAuthFeedback() { authError.value = null; authNotice.value = null }
-    fun consumeDeepLinkCode() { _pendingDeepLinkCode.value = null }
+    fun consumeDeepLinkCode() {
+        _pendingDeepLinkCode.value = null
+        if (statusNotice.value?.startsWith("Invite code ") == true) {
+            statusNotice.value = null
+        }
+    }
 
     init {
         viewModelScope.launch {
@@ -177,10 +183,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        // Only update widgets & proximity alerts here when LiveModeService isn't already doing so.
+        // Only update widgets & proximity alerts here when LiveModeService isn't already doing so,
+        // and auto-start/stop LiveModeService as partner/mode/sharing change.
         viewModelScope.launch {
-            combine(couple, mode) { state, shareMode -> state to (shareMode == ShareMode.LIVE) }
-                .collect { (state, isLive) ->
+            combine(couple, mode, c.settings.sharingOn) { state, shareMode, sharing -> Triple(state, shareMode == ShareMode.LIVE, sharing) }
+                .collect { (state, isLive, _) ->
                     if (state != null && !c.coupleHub.isObserverActive) {
                         c.coupleHub.publish(state)
                         val snap = WidgetMapper.fromState(state, isLive = isLive)
@@ -188,6 +195,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         WidgetUpdater.renderAll(context, snap)
                         ProximityChecker.check(c, state, snap)
                     }
+                    ensureLiveModeIfActive(state)
                 }
         }
     }
@@ -217,11 +225,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshDiagnostics()
     }
 
-    private suspend fun ensureLiveModeIfActive() {
-        val paired = c.settings.snapshotPairing() != null
+    private suspend fun ensureLiveModeIfActive(stateHint: CoupleState? = null) {
+        val pairing = c.settings.snapshotPairing()
         val live = c.settings.mode.first() == ShareMode.LIVE
-        if (paired && live && LocationEngine.hasPermission(context) && !LiveModeService.isRunning) {
+        val sharing = c.settings.sharingOn.first()
+        val state = stateHint ?: pairing?.let { couple.value ?: c.coupleHub.current(it.coupleId) }
+        val hasPartner = if (state != null) {
+            state.partner != null
+        } else {
+            pairing != null && LiveModeService.hasCachedPartner(c.snapshots.load())
+        }
+        val shouldRun = pairing != null && live && sharing && hasPartner && LocationEngine.hasPermission(context)
+        if (shouldRun && !LiveModeService.isRunning) {
             LiveModeService.start(context)
+        } else if (!shouldRun && LiveModeService.isRunning) {
+            LiveModeService.stop(context)
         }
     }
 
@@ -233,8 +251,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (c.settings.snapshotPairing() != null && c.settings.onboarded.first()) {
                 statusNotice.value = "Already paired. Unpair in Settings first to join code $code."
             } else {
+                // AuthScreen & OnboardingScreen already show InviteReadyBanner for _pendingDeepLinkCode.
                 _pendingDeepLinkCode.value = code
-                statusNotice.value = "Invite code $code ready!"
             }
         }
     }
@@ -278,7 +296,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     c.settings.setGuestRelayMode(false)
                     c.settings.setProfile(name.trim().take(20), c.settings.myColorIndex.first(), c.settings.myAvatarId.first())
                     if (!user.emailVerified) {
-                        authNotice.value = "Verification link sent to ${user.email}"
+                        statusNotice.value = "Verification link sent to ${user.email}"
                     }
                 }
                 .onFailure { err -> authError.value = AuthValidator.friendlyAuthError(err) }
@@ -323,12 +341,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun signOut() = viewModelScope.launch {
         lastError.value = null
+        statusNotice.value = null
+        authError.value = null
+        authNotice.value = null
+        _pendingDeepLinkCode.value = null
+        activeRefreshJob?.cancel()
+        val prevPairing = c.settings.snapshotPairing()
         LiveModeService.stop(context)
         c.coupleHub.clear()
-        authManager.signOut()
         c.settings.clearAccountState()
+        ProximityChecker.clearForCouple(context, prevPairing?.coupleId)
         c.snapshots.save(WidgetSnapshot())
         WidgetUpdater.renderAll(context)
+        authManager.signOut()
     }
 
     /**
@@ -344,19 +369,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         val p = c.settings.snapshotPairing()
         val uid = authManager.currentUser()?.uid ?: p?.uid
+        // In Firebase mode, delete Firestore data while request.auth is still valid
+        // (gated above by a 3-min recent-login window vs Firebase's 5-min limit).
         if (uid != null && authManager.firebaseAvailable) {
             suspendRunCatching { c.backend.deleteUserData(p?.coupleId, uid) }
         }
         val result = authManager.deleteAccount()
         result.onSuccess {
-            if (uid != null && !authManager.firebaseAvailable) {
-                suspendRunCatching { c.backend.deleteUserData(p?.coupleId, uid) }
-            }
+            activeRefreshJob?.cancel()
             LiveModeService.stop(context)
             c.coupleHub.clear()
             c.settings.clearAccountState()
+            ProximityChecker.clearForCouple(context, p?.coupleId)
             c.snapshots.save(WidgetSnapshot())
             WidgetUpdater.renderAll(context)
+            statusNotice.value = null
+            authError.value = null
+            authNotice.value = null
+            _pendingDeepLinkCode.value = null
+            if (uid != null && !authManager.firebaseAvailable) {
+                suspendRunCatching { c.backend.deleteUserData(p?.coupleId, uid) }
+            }
             onDone(true)
         }.onFailure { err ->
             lastError.value = AuthValidator.friendlyAuthError(err)
@@ -370,16 +403,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             lastError.value = null
             try {
-                suspendRunCatching {
+                val created = suspendRunCatching {
                     val uid = c.backend.ensureAuth()
                     val state = c.backend.createCouple(MemberInit(name, colorIndex, avatarId))
                     c.coupleHub.publish(state)
                     c.settings.setProfile(name, colorIndex, avatarId)
                     c.settings.setPairing(Pairing(state.coupleId, state.code, uid))
                     c.settings.setOnboarded()
-                    ensureLiveModeIfActive()
-                    Refresher.refresh(context)
-                }.onFailure { lastError.value = it.message ?: "Could not create the couple" }
+                    state
+                }.onFailure { lastError.value = it.message ?: "Could not create the couple" }.getOrNull()
+                if (created != null) {
+                    ensureLiveModeIfActive(created)
+                    suspendRunCatching { Refresher.refresh(context) }
+                }
             } finally {
                 onDone()
             }
@@ -394,7 +430,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     ) = viewModelScope.launch {
         lastError.value = null
         try {
-            suspendRunCatching {
+            val joined = suspendRunCatching {
                 val uid = c.backend.ensureAuth()
                 val state = c.backend.joinCouple(code, MemberInit(name, colorIndex, avatarId))
                 c.coupleHub.publish(state)
@@ -402,24 +438,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 c.settings.setPairing(Pairing(state.coupleId, state.code, uid))
                 c.settings.setOnboarded()
                 consumeDeepLinkCode()
-                ensureLiveModeIfActive()
-                Refresher.refresh(context)
+                state
             }.onFailure {
                 lastError.value =
                     if (it is PairingException) it.message else (it.message ?: "Could not join")
+            }.getOrNull()
+            if (joined != null) {
+                ensureLiveModeIfActive(joined)
+                suspendRunCatching { Refresher.refresh(context) }
             }
         } finally {
             onDone()
         }
     }
 
-    fun refresh() = viewModelScope.launch {
-        lastError.value = null
-        refreshing.value = true
-        suspendRunCatching { Refresher.refresh(context) }
-            .onFailure { lastError.value = it.message ?: "Refresh failed" }
-        refreshing.value = false
-        refreshDiagnostics()
+    fun refresh() {
+        activeRefreshJob?.cancel()
+        activeRefreshJob = viewModelScope.launch {
+            lastError.value = null
+            refreshing.value = true
+            try {
+                suspendRunCatching { Refresher.refresh(context) }
+                    .onFailure { lastError.value = it.message ?: "Refresh failed" }
+            } finally {
+                refreshing.value = false
+                refreshDiagnostics()
+            }
+        }
     }
 
     fun setRadius(radiusM: Int) = viewModelScope.launch {
@@ -432,22 +477,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setMode(newMode: ShareMode) = viewModelScope.launch {
         lastError.value = null
+        if (newMode == ShareMode.LIVE && !LocationEngine.hasPermission(context)) {
+            lastError.value = "Live mode needs location permission"
+            refreshDiagnostics()
+            return@launch
+        }
         c.settings.setMode(newMode)
         if (newMode == ShareMode.LIVE) {
-            val started = LiveModeService.start(context)
-            if (!started) {
-                lastError.value = "Live mode needs location permission"
-            }
+            ensureLiveModeIfActive()
         } else {
             LiveModeService.stop(context)
         }
-        WidgetUpdater.renderAll(context)
+        val cur = c.snapshots.load().copy(isLive = newMode == ShareMode.LIVE)
+        c.snapshots.save(cur)
+        WidgetUpdater.renderAll(context, cur)
         refreshDiagnostics()
     }
 
     fun setSharing(on: Boolean) = viewModelScope.launch {
         lastError.value = null
         c.settings.setSharing(on)
+        if (on) ensureLiveModeIfActive() else LiveModeService.stop(context)
         couple.value?.let {
             suspendRunCatching { c.backend.setSharing(it.coupleId, it.me.uid, on) }
                 .onFailure { e -> handleWriteFailure(e, "Could not update sharing") }
@@ -489,33 +539,51 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setQuietHours(from: Int, to: Int) = viewModelScope.launch { c.settings.setQuietHours(from, to) }
 
-    fun updateProfile(name: String, colorIndex: Int, avatarId: String? = myAvatarId.value) =
-        viewModelScope.launch {
-            lastError.value = null
-            c.settings.setProfile(name, colorIndex, avatarId)
-            couple.value?.let {
-                suspendRunCatching { c.backend.updateMe(it.coupleId, it.me.uid, name, colorIndex, avatarId) }
-                    .onFailure { e -> handleWriteFailure(e, "Could not update profile") }
-            }
+    fun updateProfile(
+        name: String,
+        colorIndex: Int,
+        avatarId: String? = myAvatarId.value,
+        onResult: ((Boolean) -> Unit)? = null,
+    ) = viewModelScope.launch {
+        lastError.value = null
+        c.settings.setProfile(name, colorIndex, avatarId)
+        val activeCouple = couple.value
+        if (activeCouple == null) {
+            onResult?.invoke(true)
+            return@launch
         }
+        val res = suspendRunCatching { c.backend.updateMe(activeCouple.coupleId, activeCouple.me.uid, name, colorIndex, avatarId) }
+        res.onFailure { e -> handleWriteFailure(e, "Could not update profile") }
+        onResult?.invoke(res.isSuccess)
+    }
 
     fun unpair() = viewModelScope.launch {
         lastError.value = null
+        activeRefreshJob?.cancel()
+        val p = c.settings.snapshotPairing()
+        // Clear local state BEFORE awaiting remote unpair so observers never restart LiveModeService.
         LiveModeService.stop(context)
         c.coupleHub.clear()
-        c.settings.snapshotPairing()?.let { p ->
-            suspendRunCatching { c.backend.unpair(p.coupleId, p.uid) }
-        }
         c.settings.setPairing(null)
         c.settings.setOnboarded(false)
+        ProximityChecker.clearForCouple(context, p?.coupleId)
         c.snapshots.save(WidgetSnapshot())
         WidgetUpdater.renderAll(context)
+        if (p != null) {
+            suspendRunCatching { c.backend.unpair(p.coupleId, p.uid) }
+        }
     }
 
     fun repairPairing() = viewModelScope.launch {
         lastError.value = null
+        activeRefreshJob?.cancel()
+        val p = c.settings.snapshotPairing()
+        LiveModeService.stop(context)
         c.coupleHub.clear()
         c.settings.setPairing(null)
         c.settings.setOnboarded(false)
+        ProximityChecker.clearForCouple(context, p?.coupleId)
+        c.snapshots.save(WidgetSnapshot())
+        WidgetUpdater.renderAll(context)
     }
 }

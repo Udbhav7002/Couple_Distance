@@ -9,13 +9,16 @@ import com.closer.app.data.ShareMode
 import com.closer.app.data.firstInitial
 import com.closer.app.di.AppContainer
 import com.closer.app.di.Locator
+import com.closer.app.location.LiveModeService
 import com.closer.app.notify.ProximityChecker
 import com.closer.app.util.suspendRunCatching
 import com.closer.app.widget.WidgetMapper
 import com.closer.app.widget.WidgetUpdater
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -25,7 +28,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 object Refresher {
 
-    suspend fun refresh(context: Context) {
+    suspend fun refresh(context: Context, fastFix: Boolean = false) {
         val c = Locator.init(context)
         val pairing = c.settings.snapshotPairing()
         if (pairing == null) return renderUnpaired(context)
@@ -33,18 +36,47 @@ object Refresher {
         c.snapshots.save(c.snapshots.load().copy(refreshing = true))
         WidgetUpdater.renderAll(context)
 
-        coroutineScope {
-            val remoteDeferred = async { fetchState(c, pairing) }
-            val fixDeferred = async { c.locationEngine.freshFix() ?: c.locationEngine.lastKnown() }
+        var finalized = false
+        try {
+            val sharingOn = c.settings.sharingOn.first()
+            val cachedPartner = c.coupleHub.current(pairing.coupleId)?.let { it.partner != null }
+                ?: LiveModeService.hasCachedPartner(c.snapshots.load())
+            val shouldLocate = sharingOn && cachedPartner
 
-            val initial = remoteDeferred.await()
-            val sample = fixDeferred.await()
+            coroutineScope {
+                val remoteDeferred = async { fetchState(c, pairing) }
+                val fixDeferred = if (shouldLocate) {
+                    async {
+                        val fix = if (fastFix) {
+                            c.locationEngine.freshFix(timeoutMs = 3_500L, waitForAccurate = false)
+                        } else {
+                            c.locationEngine.freshFix()
+                        }
+                        fix ?: c.locationEngine.lastKnown()
+                    }
+                } else null
 
-            // If we got no GPS sample to push, avoid a duplicate intermediate redraw.
-            if (initial != null && sample == null) {
-                applyState(context, c, initial, c.settings.mode.first() == ShareMode.LIVE)
-            } else {
-                sync(context, pairing, sample, preFetchedState = initial)
+                val initial = remoteDeferred.await()
+                val sample = fixDeferred?.await()
+
+                // If we got no GPS sample to push, avoid a duplicate intermediate redraw.
+                if (initial != null && sample == null) {
+                    applyState(context, c, initial, c.settings.mode.first() == ShareMode.LIVE)
+                } else {
+                    sync(context, pairing, sample, preFetchedState = initial)
+                }
+                finalized = true
+            }
+        } finally {
+            if (!finalized) {
+                withContext(NonCancellable) {
+                    val cur = c.snapshots.load()
+                    if (cur.refreshing) {
+                        val cleared = cur.copy(refreshing = false)
+                        c.snapshots.save(cleared)
+                        WidgetUpdater.renderAll(context, cleared)
+                    }
+                }
             }
         }
     }
@@ -56,8 +88,23 @@ object Refresher {
 
         c.snapshots.save(c.snapshots.load().copy(refreshing = true))
         WidgetUpdater.renderAll(context)
-        suspendRunCatching { c.backend.nudge(pairing.coupleId, pairing.uid, type) }
-        sync(context, pairing, sample = null)
+        var finalized = false
+        try {
+            suspendRunCatching { c.backend.nudge(pairing.coupleId, pairing.uid, type) }
+            sync(context, pairing, sample = null)
+            finalized = true
+        } finally {
+            if (!finalized) {
+                withContext(NonCancellable) {
+                    val cur = c.snapshots.load()
+                    if (cur.refreshing) {
+                        val cleared = cur.copy(refreshing = false)
+                        c.snapshots.save(cleared)
+                        WidgetUpdater.renderAll(context, cleared)
+                    }
+                }
+            }
+        }
     }
 
     suspend fun sync(
@@ -74,8 +121,11 @@ object Refresher {
         suspendRunCatching { c.backend.flushOutbox(p.coupleId, p.uid) }
 
         val sharingOn = c.settings.sharingOn.first()
+        val hasPartner = preFetchedState?.let { it.partner != null }
+            ?: c.coupleHub.current(p.coupleId)?.let { it.partner != null }
+            ?: LiveModeService.hasCachedPartner(c.snapshots.load())
         var pushed = false
-        if (sample != null && sharingOn) {
+        if (sample != null && sharingOn && hasPartner) {
             pushed = suspendRunCatching { c.backend.pushLocation(p.coupleId, p.uid, sample) }.isSuccess
         }
 
@@ -94,7 +144,6 @@ object Refresher {
             else WidgetMapper.fromState(null, isLive = liveMode)
             c.snapshots.save(fallback)
             WidgetUpdater.renderAll(context, fallback)
-            ProximityChecker.check(c, null, fallback)
         }
     }
 

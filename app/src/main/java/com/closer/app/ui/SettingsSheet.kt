@@ -55,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,12 +119,12 @@ fun SettingsSheet(
     val couple by vm.couple.collectAsState()
     val health by vm.connectionHealth.collectAsState()
 
-    var editName by remember { mutableStateOf(name) }
-    var editColor by remember { mutableIntStateOf(color) }
-    var editAvatar by remember { mutableStateOf(avatarId) }
-    var confirmUnpair by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf(false) }
+    var editName by rememberSaveable { mutableStateOf(name) }
+    var editColor by rememberSaveable { mutableIntStateOf(color) }
+    var editAvatar by rememberSaveable { mutableStateOf(avatarId) }
+    var confirmUnpair by rememberSaveable { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
 
     val error by vm.lastError.collectAsState()
     val haptic = LocalHapticFeedback.current
@@ -146,13 +147,14 @@ fun SettingsSheet(
             keyboard?.hide()
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             editName = cleanName
-            vm.updateProfile(cleanName, editColor, editAvatar)
-            Toast.makeText(context, "Profile saved", Toast.LENGTH_SHORT).show()
+            vm.updateProfile(cleanName, editColor, editAvatar) { ok ->
+                if (ok) Toast.makeText(context, "Profile saved", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!deleting) onDismiss() },
         sheetState = sheetState,
         containerColor = c.sheet,
         contentColor = c.textPrimary,
@@ -516,7 +518,8 @@ fun SettingsSheet(
                     body = "Removes your account, profile, and pairing data permanently. You may need to sign in again first for security.",
                     confirmLabel = "Delete forever",
                     busy = deleting,
-                    onCancel = { confirmDelete = false },
+                    errorText = error,
+                    onCancel = { if (!deleting) confirmDelete = false },
                     onConfirm = {
                         deleting = true
                         vm.deleteAccount { ok ->
@@ -548,6 +551,7 @@ private fun ConfirmDangerCard(
     body: String,
     confirmLabel: String,
     busy: Boolean,
+    errorText: String? = null,
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -568,9 +572,19 @@ private fun ConfirmDangerCard(
         }
         Spacer(Modifier.height(10.dp))
         Text(body, fontSize = 13.sp, color = c.textSecondary, lineHeight = 19.sp)
+        if (!errorText.isNullOrBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = errorText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = c.dangerSoft,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            FrostedButton(text = "Cancel", onClick = onCancel, modifier = Modifier.weight(1f), height = 48.dp)
+            FrostedButton(text = "Cancel", onClick = onCancel, enabled = !busy, modifier = Modifier.weight(1f), height = 48.dp)
             GlowButton(
                 text = confirmLabel,
                 onClick = onConfirm,

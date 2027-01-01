@@ -88,9 +88,9 @@ internal fun PairStep(
 ) {
     val c = CloserThemeDefaults.colors
     var intent by rememberSaveable { mutableStateOf(if (autoJoinTab || joinCode.isNotEmpty()) PairIntent.JOIN else PairIntent.CREATE) }
-    var creating by remember { mutableStateOf(false) }
-    var joining by remember { mutableStateOf(false) }
-    var lastAutoSubmitted by remember { mutableStateOf("") }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    var joining by rememberSaveable { mutableStateOf(false) }
+    var lastAutoSubmitted by rememberSaveable { mutableStateOf("") }
     var pasteHint by remember { mutableStateOf<String?>(null) }
     val error by vm.lastError.collectAsState()
     val clipboard = LocalClipboardManager.current

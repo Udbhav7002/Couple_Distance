@@ -37,7 +37,9 @@ class LocationEngine(private val context: Context) {
         if (!hasPermission()) return null
         return try {
             client.lastLocation.await()?.toSample()
-        } catch (_: SecurityException) {
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Exception) {
             null
         }
     }
@@ -46,12 +48,13 @@ class LocationEngine(private val context: Context) {
     suspend fun freshFix(
         timeoutMs: Long = 8_000,
         priority: Int = Priority.PRIORITY_HIGH_ACCURACY,
+        waitForAccurate: Boolean = true,
     ): LocationSample? {
         if (!hasPermission()) return null
         val request = LocationRequest.Builder(priority, 1_000L)
             .setMinUpdateIntervalMillis(500)
             .setMaxUpdates(1)
-            .setWaitForAccurateLocation(true)
+            .setWaitForAccurateLocation(waitForAccurate)
             .build()
         return withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
@@ -67,7 +70,7 @@ class LocationEngine(private val context: Context) {
                 callbackRef = callback
                 try {
                     client.requestLocationUpdates(request, callback, Looper.getMainLooper())
-                } catch (_: SecurityException) {
+                } catch (_: Exception) {
                     if (cont.isActive) cont.resume(null)
                     return@suspendCancellableCoroutine
                 }

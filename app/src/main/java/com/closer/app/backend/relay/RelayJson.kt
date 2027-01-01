@@ -78,9 +78,9 @@ object RelayJson {
             lastLocation = lastLocation,
             batteryPct = batteryPct,
             nudgeAtMs = if (j.has("nudgeAtMs") && !j.isNull("nudgeAtMs")) j.optLong("nudgeAtMs") else null,
-            avatarId = j.optString("avatarId").takeIf(String::isNotBlank),
+            avatarId = if (j.isNull("avatarId")) null else j.optString("avatarId").takeIf(String::isNotBlank),
             isCharging = isCharging,
-            lastNudgeType = NudgeType.fromId(j.optString("nudgeType").takeIf(String::isNotBlank)),
+            lastNudgeType = if (j.isNull("nudgeType")) null else NudgeType.fromId(j.optString("nudgeType").takeIf(String::isNotBlank)),
         )
     }
 
@@ -99,22 +99,22 @@ object RelayJson {
     }
 
     fun locationSampleFromJson(j: JSONObject): LocationSample {
-        val point = if (j.has("point")) {
+        val point = if (j.has("point") && !j.isNull("point")) {
             val p = j.getJSONObject("point")
             GeoPoint(p.getDouble("lat"), p.getDouble("lng"))
         } else {
             GeoPoint(j.getDouble("lat"), j.getDouble("lng"))
         }
-        val accuracy = if (j.has("accuracyM")) {
+        val accuracy = if (j.has("accuracyM") && !j.isNull("accuracyM")) {
             j.getDouble("accuracyM").toFloat()
-        } else if (j.has("acc")) {
+        } else if (j.has("acc") && !j.isNull("acc")) {
             j.getDouble("acc").toFloat()
         } else {
             5f
         }
-        val ts = if (j.has("timestampMs")) {
+        val ts = if (j.has("timestampMs") && !j.isNull("timestampMs")) {
             j.getLong("timestampMs")
-        } else if (j.has("ts")) {
+        } else if (j.has("ts") && !j.isNull("ts")) {
             j.getLong("ts")
         } else {
             System.currentTimeMillis()

@@ -9,6 +9,7 @@ import android.os.IBinder
 import android.os.Looper
 import com.closer.app.data.GeoPoint
 import com.closer.app.data.LocationSample
+import com.closer.app.data.WidgetSnapshot
 import com.closer.app.di.Locator
 import com.closer.app.notify.Notifier
 import com.closer.app.notify.ProximityChecker
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Adaptive Live mode foreground service owning a single shared backend observer
@@ -46,7 +48,7 @@ class LiveModeService : Service() {
     private val recentSamples = ArrayDeque<LocationSample>(4)
     private var lastNotifiedPartnerName: String = ""
     private var activeCallback: LocationCallback? = null
-    private var observerJob: Job? = null
+    @Volatile private var observerJob: Job? = null
     private var stationarySince = 0L
     private var usingLowPower = false
 
@@ -60,6 +62,7 @@ class LiveModeService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP || !LocationEngine.hasPermission(this)) {
+            isRunning = false
             stopSelf()
             return START_NOT_STICKY
         }
@@ -70,12 +73,38 @@ class LiveModeService : Service() {
             startForeground(Notifier.ID_LIVE, container.notifier.live(initialPartner))
         } catch (_: RuntimeException) {
             // Android 14+ may deny location FGS if permissions changed mid-transition.
+            isRunning = false
             stopSelf()
             return START_NOT_STICKY
         }
-        startTracking()
-        startCoupleObserver()
+        isRunning = true
+        startIfEligible(container)
         return START_STICKY
+    }
+
+    private fun startIfEligible(container: com.closer.app.di.AppContainer) {
+        scope.launch {
+            val pairing = container.settings.snapshotPairing()
+            val sharingOn = container.settings.sharingOn.first()
+            val currentState = pairing?.let { container.coupleHub.current(it.coupleId) }
+            val hasPartner = if (currentState != null) {
+                currentState.partner != null
+            } else {
+                hasCachedPartner(container.snapshots.load())
+            }
+            if (pairing == null || !sharingOn || !hasPartner) {
+                if (pairing == null) container.coupleHub.clear()
+                isRunning = false
+                stopSelf()
+                return@launch
+            }
+            withContext(Dispatchers.Main) {
+                if (isRunning) {
+                    startTracking()
+                    startCoupleObserver()
+                }
+            }
+        }
     }
 
     private fun partnerNameForNotification(): String {
@@ -111,8 +140,14 @@ class LiveModeService : Service() {
                     val pairing = container.settings.snapshotPairing()
                     if (pairing == null) {
                         container.coupleHub.clear()
-                        delay(5_000)
-                        continue
+                        isRunning = false
+                        stopSelf()
+                        return@launch
+                    }
+                    if (!container.settings.sharingOn.first()) {
+                        isRunning = false
+                        stopSelf()
+                        return@launch
                     }
                     suspendRunCatching {
                         container.backend.observeCouple(pairing.coupleId, pairing.uid)
@@ -120,7 +155,14 @@ class LiveModeService : Service() {
                             .collect { state ->
                                 container.coupleHub.publish(state)
                                 if (state != null) {
-                                    refreshLiveNotificationIfNeeded(container, state.partner?.name)
+                                    if (state.partner == null) {
+                                        val snap = WidgetMapper.fromState(state, isLive = false)
+                                        container.snapshots.save(snap)
+                                        WidgetUpdater.renderAll(this@LiveModeService, snap)
+                                        isRunning = false
+                                        stopSelf()
+                                        return@collect
+                                    }
                                     val snap = WidgetMapper.fromState(state, isLive = true)
                                     container.snapshots.save(snap)
                                     WidgetUpdater.renderAll(this@LiveModeService, snap)
@@ -128,6 +170,7 @@ class LiveModeService : Service() {
                                 }
                             }
                     }
+                    if (!isRunning) return@launch
                     delay(2_000)
                 }
             } finally {
@@ -167,12 +210,14 @@ class LiveModeService : Service() {
                     isCharging = battery.isCharging,
                 )
                 val now = System.currentTimeMillis()
-                // Drop coarse indoor cell/Wi-Fi spikes when we already hold a recent accurate fix.
+                // Drop stale/backward fixes and coarse indoor cell/Wi-Fi spikes when we hold a recent accurate fix.
                 val prev = lastPushed
+                if (prev != null && rawSample.timestampMs < prev.timestampMs) return
+                if (prev != null && (now - rawSample.timestampMs) > STALE_FIX_MS) return
                 val isCoarseJump = prev != null &&
                     rawSample.accuracyM > COARSE_SPIKE_M &&
                     prev.accuracyM <= GOOD_FIX_M &&
-                    (now - lastPushedAt) < GOOD_FIX_TTL_MS
+                    (now - prev.timestampMs) < GOOD_FIX_TTL_MS
                 if (isCoarseJump) return
 
                 recentSamples.addLast(rawSample)
@@ -187,9 +232,13 @@ class LiveModeService : Service() {
                         val c = Locator.init(this@LiveModeService)
                         val pairing = c.settings.snapshotPairing() ?: return@launch
                         val sharingOn = c.settings.sharingOn.first()
-                        if (sharingOn) {
-                            suspendRunCatching { c.backend.pushLocation(pairing.coupleId, pairing.uid, sample) }
+                        val state = c.coupleHub.current(pairing.coupleId)
+                        val hasPartner = if (state != null) state.partner != null else hasCachedPartner(c.snapshots.load())
+                        if (!sharingOn || !hasPartner) {
+                            stopSelf()
+                            return@launch
                         }
+                        suspendRunCatching { c.backend.pushLocation(pairing.coupleId, pairing.uid, sample) }
                         if (observerJob?.isActive != true) {
                             Refresher.sync(this@LiveModeService, pairing = pairing, sample = null, isLive = true)
                         }
@@ -242,19 +291,28 @@ class LiveModeService : Service() {
         private const val COARSE_SPIKE_M = 50f
         private const val GOOD_FIX_M = 25f
         private const val GOOD_FIX_TTL_MS = 2 * 60_000L
+        private const val STALE_FIX_MS = 2 * 60_000L
 
-        fun start(context: Context): Boolean = try {
-            val intent = Intent(context, LiveModeService::class.java)
-            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
-            else context.startService(intent)
-            true
-        } catch (_: RuntimeException) {
-            false
+        /** True only when a real partner has actually joined (not just a solo invite room). */
+        fun hasCachedPartner(snap: WidgetSnapshot): Boolean =
+            snap.paired && (snap.partnerName.isNotBlank() || (snap.partnerInitial.isNotBlank() && snap.partnerInitial != "?"))
+
+        fun start(context: Context): Boolean {
+            if (!LocationEngine.hasPermission(context)) return false
+            return try {
+                val intent = Intent(context, LiveModeService::class.java)
+                if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
+                else context.startService(intent)
+                true
+            } catch (_: RuntimeException) {
+                false
+            }
         }
 
         fun stop(context: Context) {
+            isRunning = false
             runCatching {
-                context.startService(Intent(context, LiveModeService::class.java).setAction(ACTION_STOP))
+                context.stopService(Intent(context, LiveModeService::class.java))
             }
         }
     }

@@ -36,9 +36,15 @@ class BootReceiver : BroadcastReceiver() {
                         val c = Locator.init(context)
                         val pairing = c.settings.snapshotPairing()
                         val live = c.settings.mode.first() == ShareMode.LIVE
-                        if (pairing != null && live && LocationEngine.hasPermission(context)) {
-                            val started = LiveModeService.start(context)
-                            if (!started) c.notifier.liveRestoreHint()
+                        val sharingOn = c.settings.sharingOn.first()
+                        val hasPartner = LiveModeService.hasCachedPartner(c.snapshots.load())
+                        if (pairing != null && live && sharingOn && hasPartner && LocationEngine.hasPermission(context)) {
+                            if (LocationEngine.hasBackgroundPermission(context)) {
+                                val started = LiveModeService.start(context)
+                                if (!started) c.notifier.liveRestoreHint()
+                            } else {
+                                c.notifier.liveRestoreHint()
+                            }
                         }
                     }
                 }

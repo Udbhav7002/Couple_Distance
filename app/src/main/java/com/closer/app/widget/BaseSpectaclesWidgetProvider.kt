@@ -58,7 +58,7 @@ abstract class BaseSpectaclesWidgetProvider(
                         // Stay safely under BroadcastReceiver's 10 s ANR ceiling.
                         withTimeoutOrNull(BROADCAST_TIMEOUT_MS) {
                             suspendRunCatching {
-                                if (isNudge) Refresher.nudge(context) else Refresher.refresh(context)
+                                if (isNudge) Refresher.nudge(context) else Refresher.refresh(context, fastFix = true)
                             }
                         }
                     } finally {

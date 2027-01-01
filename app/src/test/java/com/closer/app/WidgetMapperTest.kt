@@ -108,16 +108,34 @@ class WidgetMapperTest {
         assertEquals("Paused", snap.statusText)
     }
 
-    @Test fun `resolveStatus live takes precedence over nearby and recent`() {
+    @Test fun `resolveStatus nearby and last seen take precedence over live`() {
         val now = 1_000_000L
-        val snap = com.closer.app.data.WidgetSnapshot(
+        val nearbySnap = com.closer.app.data.WidgetSnapshot(
             paused = false,
             isLive = true,
             nearby = true,
             partnerUpdatedAtMs = now,
         )
-        assertEquals("Live", snap.resolveStatus(now))
-        assertEquals(com.closer.app.data.ConnectionStatus.Live, snap.connectionStatus(now))
+        assertEquals("Nearby", nearbySnap.resolveStatus(now))
+        assertEquals(com.closer.app.data.ConnectionStatus.Nearby, nearbySnap.connectionStatus(now))
+
+        val staleSnap = com.closer.app.data.WidgetSnapshot(
+            paused = false,
+            isLive = true,
+            nearby = true,
+            partnerUpdatedAtMs = now - (16 * 60 * 1000L),
+        )
+        assertEquals("Last seen", staleSnap.resolveStatus(now))
+        assertEquals(com.closer.app.data.ConnectionStatus.LastSeen, staleSnap.connectionStatus(now))
+
+        val liveSnap = com.closer.app.data.WidgetSnapshot(
+            paused = false,
+            isLive = true,
+            nearby = false,
+            partnerUpdatedAtMs = now,
+        )
+        assertEquals("Live", liveSnap.resolveStatus(now))
+        assertEquals(com.closer.app.data.ConnectionStatus.Live, liveSnap.connectionStatus(now))
     }
 
     @Test fun `resolveStatus nearby when not paused and not live`() {

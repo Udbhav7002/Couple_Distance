@@ -23,6 +23,7 @@ import com.google.firebase.auth.FirebaseAuthWeakPasswordException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.UserProfileChangeRequest
+import com.closer.app.util.suspendRunCatching
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -133,8 +134,10 @@ class AuthManager(
             val base = user.toAuthUser()
             val pending = pendingDisplayName
             AuthState.SignedIn(if (base.displayName.isNullOrBlank() && !pending.isNullOrBlank()) base.copy(displayName = pending) else base)
-        } else {
+        } else if (_state.value != AuthState.GuestRelay) {
             AuthState.SignedOut
+        } else {
+            AuthState.GuestRelay
         }
     }
 
@@ -160,9 +163,9 @@ class AuthManager(
     }
 
     fun leaveGuestRelay() {
-        val fb = auth
-        _state.value = if (fb?.currentUser != null) {
-            AuthState.SignedIn(fb.currentUser!!.toAuthUser())
+        val user = auth?.currentUser
+        _state.value = if (user != null) {
+            AuthState.SignedIn(user.toAuthUser())
         } else {
             AuthState.SignedOut
         }
@@ -172,12 +175,12 @@ class AuthManager(
 
     /** Returns true if Firebase will likely reject account deletion without fresh sign-in. */
     fun requiresRecentLogin(maxAgeMs: Long = 4 * 60_000L): Boolean {
-        val lastSignIn = auth?.currentUser?.metadata?.lastSignInTimestamp ?: return false
+        val lastSignIn = auth?.currentUser?.metadata?.lastSignInTimestamp ?: return true
         return System.currentTimeMillis() - lastSignIn > maxAgeMs
     }
 
     /** Launches native Google Credential Manager with automatic Sign-In-With-Google fallback. */
-    suspend fun signInWithGoogle(activity: Activity): Result<AuthUser> = runCatching {
+    suspend fun signInWithGoogle(activity: Activity): Result<AuthUser> = suspendRunCatching {
         val fb = auth ?: error("Add app/google-services.json to enable Google Sign-In, or try the local relay below.")
         val webClientId = resolveWebClientId()
             ?: error("Missing default_web_client_id. Add your Firebase SHA-1 fingerprint and re-download google-services.json.")
@@ -223,7 +226,7 @@ class AuthManager(
         }
     }
 
-    suspend fun signInWithEmail(email: String, password: String): Result<AuthUser> = runCatching {
+    suspend fun signInWithEmail(email: String, password: String): Result<AuthUser> = suspendRunCatching {
         val fb = auth ?: error("Add app/google-services.json to enable Email sign-in, or try the local relay below.")
         val cleanEmail = email.trim()
         AuthValidator.validateEmail(cleanEmail)?.let { error(it) }
@@ -234,7 +237,7 @@ class AuthManager(
     }
 
     suspend fun signUpWithEmail(name: String, email: String, password: String, confirm: String): Result<AuthUser> =
-        runCatching {
+        suspendRunCatching {
             val fb = auth ?: error("Add app/google-services.json to enable Email sign-up, or try the local relay below.")
             val cleanName = name.trim()
             val cleanEmail = email.trim()
@@ -243,17 +246,17 @@ class AuthManager(
             try {
                 val user = fb.createUserWithEmailAndPassword(cleanEmail, password).await().user
                     ?: error("Could not create account. Please try again.")
-                runCatching {
+                suspendRunCatching {
                     user.updateProfile(UserProfileChangeRequest.Builder().setDisplayName(cleanName).build()).await()
                 }
-                runCatching { user.sendEmailVerification().await() }
+                suspendRunCatching { user.sendEmailVerification().await() }
                 user.toAuthUser().copy(displayName = cleanName).also { _state.value = AuthState.SignedIn(it) }
             } finally {
                 pendingDisplayName = null
             }
         }
 
-    suspend fun sendPasswordReset(email: String): Result<Unit> = runCatching {
+    suspend fun sendPasswordReset(email: String): Result<Unit> = suspendRunCatching {
         val fb = auth ?: error("Add app/google-services.json to enable password resets.")
         val cleanEmail = email.trim()
         AuthValidator.validateEmail(cleanEmail)?.let { error(it) }
@@ -264,19 +267,19 @@ class AuthManager(
         val fb = auth
         if (fb != null) {
             fb.signOut()
-            runCatching {
+            suspendRunCatching {
                 CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
             }
         }
         _state.value = AuthState.SignedOut
     }
 
-    suspend fun deleteAccount(): Result<Unit> = runCatching {
+    suspend fun deleteAccount(): Result<Unit> = suspendRunCatching {
         val fb = auth
         if (fb != null) {
             val user = fb.currentUser ?: error("No active account to delete")
             user.delete().await()
-            runCatching {
+            suspendRunCatching {
                 CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
             }
         }

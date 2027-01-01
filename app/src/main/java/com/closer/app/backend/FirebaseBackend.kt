@@ -6,6 +6,7 @@ import com.closer.app.data.GeoPoint
 import com.closer.app.data.LocationSample
 import com.closer.app.data.MemberProfile
 import com.closer.app.data.NudgeType
+import com.closer.app.util.suspendRunCatching
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -39,15 +40,16 @@ class FirebaseBackend : Backend {
         val settings = com.google.firebase.firestore.FirebaseFirestoreSettings.Builder()
             .setLocalCacheSettings(com.google.firebase.firestore.PersistentCacheSettings.newBuilder().build())
             .build()
-        db.firestoreSettings = settings
+        runCatching { db.firestoreSettings = settings }
     }
 
     override suspend fun ensureAuth(): String {
         auth.currentUser?.let { return it.uid }
-        return auth.signInAnonymously().await().user!!.uid
+        return auth.signInAnonymously().await().user?.uid
+            ?: error("Anonymous sign-in returned no user")
     }
 
-    override suspend fun findExistingCoupleId(uid: String): String? = runCatching {
+    override suspend fun findExistingCoupleId(uid: String): String? = suspendRunCatching {
         val doc = db.collection("users").document(uid).get().await()
         doc.getString("coupleId")?.takeIf(String::isNotBlank)
     }.getOrNull()
@@ -125,7 +127,14 @@ class FirebaseBackend : Backend {
                 }
                 val code = c.getString("code") ?: ""
                 val radius = c.getLong("radiusM")?.toInt() ?: 200
-                val members = latestMembers.mapValues { (_, d) -> d.toProfile() }
+                val activeUids = (c.get("members") as? List<*>)?.filterIsInstance<String>()?.toSet() ?: emptySet()
+                if (myUid !in activeUids) {
+                    trySend(null)
+                    return
+                }
+                val members = latestMembers
+                    .filterKeys { it in activeUids }
+                    .mapValues { (_, d) -> d.toProfile() }
                 val meDoc = members[myUid] ?: return
                 val partner = members.entries.firstOrNull { it.key != myUid }?.value
                 _linkState = if (c.metadata.isFromCache) BackendLinkState.RECONNECTING else BackendLinkState.CONNECTED
@@ -234,19 +243,20 @@ class FirebaseBackend : Backend {
     }
 
     override suspend fun unpair(coupleId: String, uid: String) {
-        runCatching {
-            val coupleRef = db.collection("couples").document(coupleId)
-            db.runTransaction { txn ->
-                val snap = txn.get(coupleRef)
-                if (snap.exists()) {
-                    val members = (snap.get("members") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
-                    if (uid in members) {
-                        txn.update(coupleRef, "members", members.filter { it != uid })
-                    }
+        val coupleRef = db.collection("couples").document(coupleId)
+        db.runTransaction { txn ->
+            val snap = txn.get(coupleRef)
+            if (snap.exists()) {
+                val members = (snap.get("members") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+                if (uid in members) {
+                    txn.update(coupleRef, "members", members.filter { it != uid })
                 }
-            }.await()
+            }
+        }.await()
+        suspendRunCatching {
+            coupleRef.collection("members").document(uid).delete().await()
         }
-        runCatching {
+        suspendRunCatching {
             db.collection("users").document(uid).set(
                 mapOf("coupleId" to FieldValue.delete(), "updatedAt" to System.currentTimeMillis()),
                 SetOptions.merge(),
@@ -256,9 +266,9 @@ class FirebaseBackend : Backend {
 
     override suspend fun deleteUserData(coupleId: String?, uid: String) {
         if (!coupleId.isNullOrBlank()) {
-            unpair(coupleId, uid)
+            suspendRunCatching { unpair(coupleId, uid) }
         }
-        runCatching {
+        suspendRunCatching {
             db.collection("users").document(uid).delete().await()
         }
     }
@@ -277,7 +287,7 @@ class FirebaseBackend : Backend {
             if (coupleId != null) put("coupleId", coupleId) else put("coupleId", FieldValue.delete())
             put("updatedAt", System.currentTimeMillis())
         }
-        runCatching {
+        suspendRunCatching {
             db.collection("users").document(uid).set(data, SetOptions.merge()).await()
         }
     }
@@ -296,10 +306,10 @@ class FirebaseBackend : Backend {
             put("colorIndex", colorIndex.toLong())
             put("sharingOn", sharingOn)
             put("updatedAt", System.currentTimeMillis())
-            avatarId?.takeIf(String::isNotBlank)?.let { put("avatarId", it) }
+            put("avatarId", avatarId?.takeIf(String::isNotBlank) ?: FieldValue.delete())
         }
         db.collection("couples").document(coupleId).collection("members").document(uid)
-            .set(data).await()
+            .set(data, SetOptions.merge()).await()
     }
 
     private suspend fun myProfile(

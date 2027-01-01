@@ -33,8 +33,8 @@ class SnapshotStore(context: Context) {
         put("myColor", s.myColorIndex)
         put("partnerInitial", s.partnerInitial)
         put("partnerColor", s.partnerColorIndex)
-        s.distanceM?.let { put("distanceM", it) }
-        s.myAccuracyM?.let { put("myAccuracyM", it.toDouble()) }
+        s.distanceM?.takeIf { it.isFinite() }?.let { put("distanceM", it) }
+        s.myAccuracyM?.takeIf { it.isFinite() }?.let { put("myAccuracyM", it.toDouble()) }
         s.myUpdatedAtMs?.let { put("myAt", it) }
         s.partnerUpdatedAtMs?.let { put("partnerAt", it) }
         put("nearby", s.nearby)

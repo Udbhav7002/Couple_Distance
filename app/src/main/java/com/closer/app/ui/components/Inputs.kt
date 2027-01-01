@@ -95,7 +95,15 @@ fun CloserTextField(
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        placeholder = { Text(placeholder, color = c.textTertiary, fontSize = 15.sp) },
+        placeholder = {
+            Text(
+                placeholder,
+                color = c.textTertiary,
+                fontSize = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
         label = label?.let { { Text(it, fontSize = 13.sp) } },
         leadingIcon = leadingIcon,
         trailingIcon = trailingIcon,

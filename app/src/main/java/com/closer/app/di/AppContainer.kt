@@ -33,9 +33,11 @@ class AppContainer(
 }
 
 object Locator {
+    @Volatile
     lateinit var container: AppContainer
         internal set
 
+    @Synchronized
     fun init(context: Context): AppContainer {
         if (!::container.isInitialized) container = AppContainer(context)
         return container

@@ -45,6 +45,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,22 +98,22 @@ fun HomeScreen(vm: AppViewModel) {
     val error by vm.lastError.collectAsState()
     val notice by vm.statusNotice.collectAsState()
     val health by vm.connectionHealth.collectAsState()
-    var showSettings by remember { mutableStateOf(false) }
-    var showDiagnostics by remember { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val haptic = LocalHapticFeedback.current
 
-    LaunchedEffect(error, showSettings) {
+    LaunchedEffect(error, showSettings, showDiagnostics) {
         val message = error
-        if (!showSettings && message != null) {
+        if (!showSettings && !showDiagnostics && message != null) {
             snackbarHostState.showSnackbar(message)
             vm.clearError()
         }
     }
 
-    LaunchedEffect(notice) {
+    LaunchedEffect(notice, showSettings, showDiagnostics) {
         val msg = notice
-        if (msg != null) {
+        if (!showSettings && !showDiagnostics && msg != null) {
             snackbarHostState.showSnackbar(msg)
             vm.clearNotice()
         }
@@ -473,7 +474,7 @@ private fun ConnectingContent(vm: AppViewModel, refreshing: Boolean) {
                 nearby = cached.nearby,
                 refreshing = true,
                 makingTracks = true,
-                partnerWaiting = !cached.paired,
+                partnerWaiting = !com.closer.app.location.LiveModeService.hasCachedPartner(cached),
                 myLabel = "You",
                 partnerLabel = cached.partnerName.ifBlank { "Partner" },
                 partnerDimmed = cached.paused,

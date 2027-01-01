@@ -102,6 +102,7 @@ fun OnboardingScreen(vm: AppViewModel) {
         val code = deepLinkCode
         if (!code.isNullOrBlank()) {
             joinCode = code
+            vm.consumeDeepLinkCode()
         }
     }
 
@@ -176,8 +177,11 @@ fun OnboardingScreen(vm: AppViewModel) {
                         colorIndex = colorIndex,
                         avatarId = avatarId,
                         joinCode = joinCode,
-                        autoJoinTab = !deepLinkCode.isNullOrBlank(),
-                        onJoinCodeChange = { joinCode = it },
+                        autoJoinTab = !deepLinkCode.isNullOrBlank() || joinCode.length == 8,
+                        onJoinCodeChange = {
+                            joinCode = it
+                            if (!deepLinkCode.isNullOrBlank()) vm.consumeDeepLinkCode()
+                        },
                         onEditProfile = {
                             vm.clearError()
                             profileReturnStep = 2

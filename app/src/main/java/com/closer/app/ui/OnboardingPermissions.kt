@@ -36,6 +36,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,7 +70,7 @@ internal fun PermissionsStep(onContinue: () -> Unit) {
     var backgroundGranted by remember { mutableStateOf(LocationEngine.hasBackgroundPermission(context)) }
     var notificationGranted by remember { mutableStateOf(hasNotificationPermission(context)) }
     var batteryUnrestricted by remember { mutableStateOf(ConnectionMonitor.isIgnoringBatteryOptimizations(context)) }
-    var locationRequested by remember { mutableStateOf(false) }
+    var locationRequested by rememberSaveable { mutableStateOf(false) }
     var autoAdvancing by remember { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current

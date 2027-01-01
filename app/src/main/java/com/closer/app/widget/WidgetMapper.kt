@@ -19,7 +19,7 @@ object WidgetMapper {
         } else null
 
         return WidgetSnapshot(
-            paired = true,
+            paired = partner != null,
             myInitial = me.initial,
             myColorIndex = me.colorIndex,
             partnerInitial = partner?.initial ?: "?",

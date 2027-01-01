@@ -126,12 +126,16 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun clearAccountState() = context.settingsDataStore.edit {
+        it.remove(K.myName)
+        it.remove(K.myColor)
+        it.remove(K.myAvatarId)
         it.remove(K.coupleId)
         it.remove(K.coupleCode)
         it.remove(K.uid)
         it.remove(K.onboarded)
         it.remove(K.guestRelayMode)
         it.remove(K.lastSyncAtMs)
+        it.remove(K.sharingOn)
     }
 
     suspend fun snapshotPairing(): Pairing? = pairing.first()

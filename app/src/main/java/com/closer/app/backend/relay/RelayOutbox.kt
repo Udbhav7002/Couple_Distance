@@ -43,18 +43,31 @@ internal class RelayOutbox(
         pendingCount = items.size
     }
 
-    suspend fun enqueue(coupleId: String, kind: String, payload: JSONObject) =
+    suspend fun enqueue(coupleId: String, kind: String, payload: JSONObject, targetBaseUrl: String = "") =
         stateMutex.withLock {
             val list = loadUnsafe()
-            list.removeAll { it.optString("coupleId") == coupleId && it.optString("kind") == kind }
+            list.removeAll {
+                it.optString("coupleId") == coupleId &&
+                    it.optString("kind") == kind &&
+                    it.optString("baseUrl") == targetBaseUrl
+            }
             list.add(
                 JSONObject()
+                    .put("id", java.util.UUID.randomUUID().toString())
                     .put("coupleId", coupleId)
                     .put("kind", kind)
+                    .put("baseUrl", targetBaseUrl)
                     .put("payload", payload),
             )
             saveUnsafe(list.takeLast(maxItems))
         }
+
+    suspend fun removeForCouple(coupleId: String) = stateMutex.withLock {
+        val list = loadUnsafe()
+        if (list.removeAll { it.optString("coupleId") == coupleId }) {
+            saveUnsafe(list)
+        }
+    }
 
     suspend fun clear() = stateMutex.withLock {
         saveUnsafe(emptyList())
@@ -62,9 +75,12 @@ internal class RelayOutbox(
 
     /**
      * Flushes pending items in FIFO order under a single-flight lock.
+     * Drops malformed entries, skips entries belonging to a different `baseUrl`,
+     * and removes only delivered entry IDs (so concurrent identical writes are kept).
      * Returns `true` if rate-limited so callers can back off before retrying.
      */
     suspend fun flush(
+        activeBaseUrl: String = "",
         sender: suspend (coupleId: String, kind: String, payload: JSONObject) -> Unit,
     ): Boolean {
         if (!flushMutex.tryLock()) return false
@@ -72,26 +88,40 @@ internal class RelayOutbox(
             val snapshot = stateMutex.withLock { loadUnsafe().toList() }
             if (snapshot.isEmpty()) return false
 
-            val delivered = mutableListOf<JSONObject>()
+            val removeIds = mutableSetOf<String>()
+            val removeFallback = mutableListOf<JSONObject>()
             var rateLimited = false
             for (entry in snapshot) {
+                val entryBase = entry.optString("baseUrl")
+                if (activeBaseUrl.isNotEmpty() && entryBase.isNotEmpty() && entryBase != activeBaseUrl) {
+                    continue
+                }
+                val id = entry.optString("id")
                 val targetCouple = entry.optString("coupleId")
                 val kind = entry.optString("kind")
-                val payload = entry.optJSONObject("payload") ?: continue
+                val payload = entry.optJSONObject("payload")
+                if (payload == null) {
+                    if (id.isNotEmpty()) removeIds.add(id) else removeFallback.add(entry)
+                    continue
+                }
                 val result = suspendRunCatching { sender(targetCouple, kind, payload) }
                 if (result.isSuccess) {
-                    delivered.add(entry)
+                    if (id.isNotEmpty()) removeIds.add(id) else removeFallback.add(entry)
                 } else if (result.exceptionOrNull() is RelayRateLimitException) {
                     rateLimited = true
                     break
+                } else if (result.exceptionOrNull() is RelayPermanentException) {
+                    if (id.isNotEmpty()) removeIds.add(id) else removeFallback.add(entry)
                 }
             }
 
-            if (delivered.isNotEmpty()) {
+            if (removeIds.isNotEmpty() || removeFallback.isNotEmpty()) {
                 stateMutex.withLock {
                     val remaining = loadUnsafe().filterNot { existing ->
-                        delivered.any { done ->
-                            done.optString("coupleId") == existing.optString("coupleId") &&
+                        val id = existing.optString("id")
+                        (id.isNotEmpty() && id in removeIds) || removeFallback.any { done ->
+                            done.optString("id").isEmpty() &&
+                                done.optString("coupleId") == existing.optString("coupleId") &&
                                 done.optString("kind") == existing.optString("kind") &&
                                 done.optJSONObject("payload")?.toString() == existing.optJSONObject("payload")?.toString()
                         }
@@ -105,3 +135,6 @@ internal class RelayOutbox(
         }
     }
 }
+
+/** Signal raised for non-retryable 4xx errors so outbox entries are dropped instead of looping. */
+internal class RelayPermanentException(message: String) : java.io.IOException(message)

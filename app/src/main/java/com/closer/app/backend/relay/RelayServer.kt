@@ -198,7 +198,7 @@ class RelayServer(
                     if (count == -1) break
                     readTotal += count
                 }
-                buf
+                if (readTotal < buf.size) buf.copyOf(readTotal) else buf
             } else ByteArray(0)
             val bodyString = String(bodyBytes, Charsets.UTF_8)
 
@@ -248,7 +248,7 @@ class RelayServer(
                     }
                     val name = bodyJson.optString("name", "User")
                     val colorIndex = bodyJson.optInt("colorIndex", 0)
-                    val avatarId = bodyJson.optString("avatarId").takeIf(String::isNotBlank)
+                    val avatarId = if (bodyJson.isNull("avatarId")) null else bodyJson.optString("avatarId").takeIf(String::isNotBlank)
 
                     val coupleId = "cpl-" + UUID.randomUUID().toString().take(12)
                     var code = CodeGenerator.generate().trim().uppercase()
@@ -291,7 +291,7 @@ class RelayServer(
                     }
                     val name = bodyJson.optString("name", "Partner")
                     val colorIndex = bodyJson.optInt("colorIndex", 5)
-                    val avatarId = bodyJson.optString("avatarId").takeIf(String::isNotBlank)
+                    val avatarId = if (bodyJson.isNull("avatarId")) null else bodyJson.optString("avatarId").takeIf(String::isNotBlank)
 
                     val coupleId = coupleIdByCode[code]
                     if (coupleId == null) {
@@ -305,14 +305,14 @@ class RelayServer(
                         return
                     }
 
-                    // Same 24 h code expiry as the ntfy and Firebase backends.
-                    if (System.currentTimeMillis() - couple.createdAtMs > codeExpiryMs) {
-                        sendResponse(output, 400, "Bad Request", body = """{"error":"This pairing code has expired. Ask your partner to create a new couple."}""")
-                        return
-                    }
-
                     synchronized(couple) {
-                        if (!couple.members.containsKey(uid) && couple.members.size >= 2) {
+                        val isExistingMember = couple.members.containsKey(uid)
+                        // Same 24 h code expiry as the ntfy and Firebase backends (only for new joins).
+                        if (!isExistingMember && System.currentTimeMillis() - couple.createdAtMs > codeExpiryMs) {
+                            sendResponse(output, 400, "Bad Request", body = """{"error":"This pairing code has expired. Ask your partner to create a new couple."}""")
+                            return
+                        }
+                        if (!isExistingMember && couple.members.size >= 2) {
                             sendResponse(output, 400, "Bad Request", body = """{"error":"This couple already has two members."}""")
                             return
                         }
@@ -364,11 +364,14 @@ class RelayServer(
                     val listener = StreamListener(uid = uid, output = output, socket = socket)
                     synchronized(couple) {
                         couple.listeners.add(listener)
-                        // Send initial state event within synchronized block so no concurrent joins are missed
-                        val initialJson = toCoupleStateJson(couple, uid)
-                        val initPayload = "data: $initialJson\n\n".toByteArray(Charsets.UTF_8)
-                        output.write(initPayload)
-                        output.flush()
+                        // Lock order: couple -> listener.output (matches broadcastUpdate).
+                        synchronized(listener.output) {
+                            val initialJson = toCoupleStateJson(couple, uid)
+                                ?: return@synchronized
+                            val initPayload = "data: $initialJson\n\n".toByteArray(Charsets.UTF_8)
+                            listener.output.write(initPayload)
+                            listener.output.flush()
+                        }
                     }
                     keepConnectionOpen = true
                     socket.soTimeout = 0 // streams are long-lived; no idle read timeout
@@ -440,18 +443,21 @@ class RelayServer(
                     synchronized(couple) {
                         val member = couple.members[uid]
                         if (member != null) {
-                            member.lastLocation = sample
-                            if (sample.batteryPct != null) {
-                                member.batteryPct = sample.batteryPct
-                            } else if (bodyJson.has("batteryPct")) {
-                                member.batteryPct = bodyJson.optInt("batteryPct")
-                            } else if (bodyJson.has("battery")) {
-                                member.batteryPct = bodyJson.optInt("battery")
-                            }
-                            if (sample.isCharging != null) {
-                                member.isCharging = sample.isCharging
-                            } else if (bodyJson.has("isCharging")) {
-                                member.isCharging = bodyJson.optBoolean("isCharging")
+                            val prevTs = member.lastLocation?.timestampMs ?: 0L
+                            if (sample.timestampMs >= prevTs) {
+                                member.lastLocation = sample
+                                if (sample.batteryPct != null) {
+                                    member.batteryPct = sample.batteryPct
+                                } else if (bodyJson.has("batteryPct") && !bodyJson.isNull("batteryPct")) {
+                                    member.batteryPct = bodyJson.optInt("batteryPct")
+                                } else if (bodyJson.has("battery") && !bodyJson.isNull("battery")) {
+                                    member.batteryPct = bodyJson.optInt("battery")
+                                }
+                                if (sample.isCharging != null) {
+                                    member.isCharging = sample.isCharging
+                                } else if (bodyJson.has("isCharging") && !bodyJson.isNull("isCharging")) {
+                                    member.isCharging = bodyJson.optBoolean("isCharging")
+                                }
                             }
                         }
                     }
@@ -549,7 +555,7 @@ class RelayServer(
                     val name = bodyJson.optString("name", "User")
                     val colorIndex = bodyJson.optInt("colorIndex", 0)
                     val hasAvatar = bodyJson.has("avatarId")
-                    val avatarId = bodyJson.optString("avatarId").takeIf(String::isNotBlank)
+                    val avatarId = if (bodyJson.isNull("avatarId")) null else bodyJson.optString("avatarId").takeIf(String::isNotBlank)
 
                     synchronized(couple) {
                         couple.members[uid]?.let {
@@ -611,10 +617,22 @@ class RelayServer(
                         sendResponse(output, 403, "Forbidden", body = """{"error":"Not a member of this couple"}""")
                         return
                     }
+                    val removedListeners = mutableListOf<StreamListener>()
+                    val nowEmpty: Boolean
                     synchronized(couple) {
                         couple.members.remove(uid)
+                        removedListeners.addAll(couple.listeners.filter { it.uid == uid })
+                        couple.listeners.removeAll(removedListeners.toSet())
+                        nowEmpty = couple.members.isEmpty()
+                        if (nowEmpty) {
+                            couplesById.remove(coupleId)
+                            coupleIdByCode.remove(couple.code)
+                        }
                     }
-                    broadcastUpdate(couple)
+                    for (l in removedListeners) {
+                        try { l.socket.close() } catch (_: Exception) {}
+                    }
+                    if (!nowEmpty) broadcastUpdate(couple)
                     sendResponse(output, 200, "OK", body = """{"status":"ok"}""")
                 }
 
@@ -639,6 +657,10 @@ class RelayServer(
         for (listener in couple.listeners) {
             try {
                 val json = toCoupleStateJson(couple, listener.uid)
+                if (json == null) {
+                    deadListeners.add(listener)
+                    continue
+                }
                 val payload = "data: $json\n\n".toByteArray(Charsets.UTF_8)
                 synchronized(listener.output) {
                     listener.output.write(payload)
@@ -654,11 +676,9 @@ class RelayServer(
         }
     }
 
-    private fun toCoupleStateJson(couple: ServerCouple, callerUid: String): JSONObject {
+    private fun toCoupleStateJson(couple: ServerCouple, callerUid: String): JSONObject? {
         val members = couple.members.values.toList()
-        val meMember = couple.members[callerUid]
-            ?: members.firstOrNull()
-            ?: ServerMember(callerUid, "Unknown", 0)
+        val meMember = couple.members[callerUid] ?: return null
         val partnerMember = members.firstOrNull { it.uid != meMember.uid }
 
         return JSONObject().apply {

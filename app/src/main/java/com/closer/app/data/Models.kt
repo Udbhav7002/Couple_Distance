@@ -144,9 +144,9 @@ enum class ConnectionStatus(val label: String) {
     companion object {
         fun resolve(snapshot: WidgetSnapshot, nowMs: Long = System.currentTimeMillis()): ConnectionStatus = when {
             snapshot.paused -> Paused
-            snapshot.isLive -> Live
-            snapshot.nearby -> Nearby
             snapshot.partnerUpdatedAtMs == null || (nowMs - snapshot.partnerUpdatedAtMs > 15 * 60 * 1000L) -> LastSeen
+            snapshot.nearby -> Nearby
+            snapshot.isLive -> Live
             else -> Connected
         }
     }

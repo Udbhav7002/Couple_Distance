@@ -32,6 +32,8 @@ import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -163,7 +165,12 @@ fun DiagnosticsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                     .padding(16.dp),
             ) {
                 Icon(
-                    imageVector = if (health.overall == OverallHealth.OFFLINE) Icons.Rounded.WifiOff else Icons.Rounded.CheckCircle,
+                    imageVector = when (health.overall) {
+                        OverallHealth.OFFLINE -> Icons.Rounded.WifiOff
+                        OverallHealth.ACTION_NEEDED -> Icons.Rounded.WarningAmber
+                        OverallHealth.SYNCING -> Icons.Rounded.Sync
+                        OverallHealth.GOOD -> Icons.Rounded.CheckCircle
+                    },
                     contentDescription = null,
                     tint = statusColor,
                     modifier = Modifier.size(24.dp),
@@ -198,11 +205,12 @@ fun DiagnosticsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                     onAction = { openSettings(context, Settings.ACTION_WIRELESS_SETTINGS) },
                 )
                 RowDivider(Modifier.padding(horizontal = 8.dp))
+                val mode by vm.mode.collectAsState()
                 DiagRow(
                     icon = Icons.Rounded.CloudDone,
                     title = "Live sync service",
-                    detail = if (health.liveServiceRunning) "Running quietly" else "On-demand / Eco",
-                    ok = health.liveServiceRunning,
+                    detail = if (health.liveServiceRunning) "Running quietly" else if (mode == com.closer.app.data.ShareMode.ECO) "Eco mode (on-demand)" else "Idle until partner joins",
+                    ok = health.liveServiceRunning || mode == com.closer.app.data.ShareMode.ECO,
                 )
                 RowDivider(Modifier.padding(horizontal = 8.dp))
                 DiagRow(

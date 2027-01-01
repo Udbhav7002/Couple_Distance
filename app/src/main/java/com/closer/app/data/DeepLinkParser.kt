@@ -27,6 +27,7 @@ object DeepLinkParser {
             ?.split('&')
             ?.firstOrNull { it.startsWith("code=", ignoreCase = true) }
             ?.substringAfter('=')
+            ?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
         val pathCode = uri.path?.trim('/')?.takeIf { it.isNotEmpty() }
         val candidate = sanitizeCode(queryCode ?: pathCode)
         return candidate.takeIf { it.length == CODE_LENGTH }
@@ -70,7 +71,7 @@ object DeepLinkParser {
         return "$SCHEME://$HOST?code=$clean"
     }
 
-    private val URI_IN_TEXT_REGEX = Regex("closer://pair(?:\\?code=|/)([A-Za-z0-9-]+)", RegexOption.IGNORE_CASE)
+    private val URI_IN_TEXT_REGEX = Regex("closer://pair(?:\\?code=|/)([A-Za-z0-9%+-]+)", RegexOption.IGNORE_CASE)
     private val LABELED_CODE_REGEX = Regex("\\bcode\\b[:\\s-]+([A-Za-z0-9]{4}[\\s-]?[A-Za-z0-9]{4})(?![A-Za-z0-9])", RegexOption.IGNORE_CASE)
     private val PLAIN_CODE_REGEX = Regex("^[A-Za-z0-9\\s-]{8,11}$")
     private val TOKEN_IN_PROSE_REGEX = Regex("(?<![A-Za-z0-9])([A-Za-z0-9]{4}[\\s-]?[A-Za-z0-9]{4})(?![A-Za-z0-9])")

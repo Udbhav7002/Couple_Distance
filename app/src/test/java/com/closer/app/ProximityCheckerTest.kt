@@ -109,11 +109,12 @@ class ProximityCheckerTest {
         val snap = WidgetSnapshot(paired = true, distanceM = 50.0, nearby = true, paused = false)
 
         val prefs = context.getSharedPreferences("closer_state", Context.MODE_PRIVATE)
+        val nearKey = "was_nearby_${state.coupleId}"
 
         ProximityChecker.check(container, state, snap)
         val shadowNm = Shadows.shadowOf(nm)
         assertEquals(1, shadowNm.allNotifications.size)
-        assertTrue("was_nearby must be true", prefs.getBoolean("was_nearby", false))
+        assertTrue("was_nearby must be true", prefs.getBoolean(nearKey, false))
 
         // Second check while still nearby — must not send another notification or change state
         ProximityChecker.check(container, state, snap)
@@ -122,7 +123,7 @@ class ProximityCheckerTest {
         // Move away
         val snapFar = WidgetSnapshot(paired = true, distanceM = 500.0, nearby = false, paused = false)
         ProximityChecker.check(container, state, snapFar)
-        assertFalse("was_nearby must be false after moving away", prefs.getBoolean("was_nearby", true))
+        assertFalse("was_nearby must be false after moving away", prefs.getBoolean(nearKey, true))
 
         // Clear notification to verify re-triggering upon re-entering reach
         nm.cancelAll()
@@ -131,7 +132,7 @@ class ProximityCheckerTest {
         // Move back in reach — edge triggers again
         ProximityChecker.check(container, state, snap)
         assertEquals(1, shadowNm.allNotifications.size)
-        assertTrue("was_nearby must be true again", prefs.getBoolean("was_nearby", false))
+        assertTrue("was_nearby must be true again", prefs.getBoolean(nearKey, false))
     }
 
     private fun quietRangeExcludingNow(): Pair<Int, Int> {

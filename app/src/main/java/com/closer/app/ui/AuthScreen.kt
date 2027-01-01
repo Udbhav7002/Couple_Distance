@@ -124,9 +124,9 @@ fun AuthScreen(vm: AppViewModel) {
     var password by rememberSaveable { mutableStateOf("") }
     var confirmPassword by rememberSaveable { mutableStateOf("") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
-    var showResetDialog by remember { mutableStateOf(false) }
-    var resetEmail by remember { mutableStateOf("") }
-    var resetError by remember { mutableStateOf<String?>(null) }
+    var showResetDialog by rememberSaveable { mutableStateOf(false) }
+    var resetEmail by rememberSaveable { mutableStateOf("") }
+    var resetError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val submitEmail: () -> Unit = {
         keyboard?.hide()
@@ -226,20 +226,11 @@ fun AuthScreen(vm: AppViewModel) {
                                 color = c.textPrimary,
                             )
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "No sign-up needed. Enter your name to connect in seconds.",
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                            color = c.textSecondary,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
                         Spacer(Modifier.height(16.dp))
                         CloserTextField(
                             value = guestName,
                             onValueChange = { guestName = it.take(20) },
-                            placeholder = "Your name (what should they call you?)",
+                            placeholder = "Your name",
                             accent = c.rose,
                             leadingIcon = { Icon(Icons.Rounded.Person, null, Modifier.size(19.dp)) },
                             keyboardOptions = KeyboardOptions(
@@ -294,7 +285,7 @@ fun AuthScreen(vm: AppViewModel) {
                                     Column {
                                         CloserTextField(
                                             value = name,
-                                            onValueChange = { name = it.take(24); vm.clearAuthFeedback() },
+                                            onValueChange = { name = it.take(20); vm.clearAuthFeedback() },
                                             label = "Your name",
                                             placeholder = "What should they call you?",
                                             accent = c.rose,
@@ -435,6 +426,16 @@ fun AuthScreen(vm: AppViewModel) {
                         accent = c.rose,
                         isError = resetError != null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = {
+                            val validationErr = AuthValidator.validateEmail(resetEmail)
+                            if (validationErr != null) {
+                                resetError = validationErr
+                            } else {
+                                vm.sendPasswordReset(resetEmail)
+                                resetError = null
+                                showResetDialog = false
+                            }
+                        }),
                     )
                     if (resetError != null) {
                         Spacer(Modifier.height(6.dp))
