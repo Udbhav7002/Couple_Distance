@@ -48,7 +48,7 @@ object WidgetUpdater {
         return when {
             minW in 1..99 -> if (minH >= 150) WidgetSize.SIZE_1x3 else WidgetSize.SIZE_1x2
             minW in 100..199 -> WidgetSize.SIZE_2x3
-            minW >= 200 -> WidgetSize.SIZE_4x3
+            minW >= 200 -> if (minH in 1..169) WidgetSize.SIZE_4x2 else WidgetSize.SIZE_4x3
             else -> defaultSize
         }
     }

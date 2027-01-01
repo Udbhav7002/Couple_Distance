@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Udbhav7002/Couple_Distance/releases/latest/download/Closer-v1.5.0.apk"><strong>Download latest APK (v1.5.0)</strong></a>
+  <a href="https://github.com/Udbhav7002/Couple_Distance/releases/latest/download/Closer-v2.0.0.apk"><strong>Download latest APK (v2.0.0)</strong></a>
 </p>
 
 Two frosted lenses on your Android home screen — your initials and your partner's — joined by a bridge line with the live distance sitting on it like a bead, shaped like a pair of spectacles. Battery-friendly, private, and zero cloud lock-in. When you cross within range (100 m / 200 m / 500 m), you both get a gentle nudge to meet up.
@@ -28,7 +28,7 @@ Two frosted lenses on your Android home screen — your initials and your partne
 
 ### Via ADB (direct download and install)
 ```bash
-curl -sL https://github.com/Udbhav7002/Couple_Distance/releases/latest/download/Closer-v1.5.0.apk -o closer.apk && adb install -r closer.apk
+curl -sL https://github.com/Udbhav7002/Couple_Distance/releases/latest/download/Closer-v2.0.0.apk -o closer.apk && adb install -r closer.apk
 ```
 
 ### From source (developer install)
@@ -108,22 +108,34 @@ The live ntfy test is skipped by default so CI never depends on a third-party re
 
 ---
 
-## Going live with your private Firebase project (Optional)
+## Going live with Firebase (Google Sign-In, Email/Password & Cloud Firestore)
+
+Closer v2.0 ships fully ready for Firebase Auth (Google Sign-In via Credential Manager + Email/Password) and persistent Cloud Firestore sync — with zero Cloud Functions or Blaze billing required. Until `app/google-services.json` is added, the app automatically falls back to the hardened E2E-encrypted local relay so you can test right away.
 
 1. Create a free Firebase project → https://console.firebase.google.com
-2. Add an Android app with package name **`com.closer.app`** → download **`google-services.json`** → place in `app/`.
-3. In Firebase console:
-   - Enable **Authentication → Anonymous**.
-   - Enable **Firestore Database**.
-4. New couples use the pairing code as the Firestore document id, so joining is a direct document get/transaction (no collection query). Paste these **Firestore security rules**:
+2. Add an Android app with package name **`com.closer.app`**.
+3. Get your debug (and release) **SHA-1 fingerprint** and add it to Project Settings → Your Android app (required for Google Sign-In):
+   ```bash
+   ./gradlew signingReport
+   ```
+4. In **Authentication → Sign-in method**:
+   - Enable **Google** (pick your support email).
+   - Enable **Email/Password**.
+5. Download **`google-services.json`** and place it at **`app/google-services.json`** (gitignored by default).
+6. In **Firestore Database**, create a database and paste these **security rules**:
 
 ```
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    // Per-user index so returning sign-ins restore their pairing automatically.
+    match /users/{userId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
     match /couples/{coupleId} {
-      // Any signed-in user who knows the code (= document id) may read the
-      // couple header, so joining can find it. Listing couples is denied.
+      // Any signed-in user who knows the pairing code (= document id) may read
+      // the couple header to join. Listing couples is denied.
       allow get: if request.auth != null;
       allow list: if false;
 
@@ -136,10 +148,14 @@ service cloud.firestore {
         && request.resource.data.createdAt is int;
 
       allow update: if request.auth != null && (
-        // Existing member: only the proximity radius is mutable.
+        // Existing member: update radius OR leave/unpair themselves.
         (request.auth.uid in resource.data.members
           && request.resource.data.members == resource.data.members
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['radiusM']))
+        ||
+        (request.auth.uid in resource.data.members
+          && request.resource.data.members == resource.data.members.removeAll([request.auth.uid])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members']))
         ||
         // Second partner joins: adds only themselves, hard cap of two members.
         (!(request.auth.uid in resource.data.members)
@@ -151,7 +167,7 @@ service cloud.firestore {
       allow delete: if false;
 
       match /members/{memberId} {
-        // Names and live locations are visible only to the two members.
+        // Names, avatar badges, battery status, nudges, and live locations are visible only to the two members.
         allow get, list: if request.auth != null
           && request.auth.uid in get(/databases/$(database)/documents/couples/$(coupleId)).data.members;
 
@@ -166,9 +182,9 @@ service cloud.firestore {
 }
 ```
 
-The 24 h invite expiry is checked in the client during join; the two-member cap and read/write scoping are enforced server-side by the rules, so a third device cannot read or write locations even if it guesses a couple id.
+7. Rebuild (`./gradlew :app:assembleDebug`) — Firebase Auth, Google Sign-In, Email/Password, and Cloud Firestore activate automatically the moment `app/google-services.json` is present.
 
-5. Rebuild — Firebase activates automatically the moment `google-services.json` is present.
+> Note: Keep `app/google-services.json` out of git (already in `.gitignore`). For release builds signed with `closer-release.jks`, register the release SHA-1 fingerprint in Firebase as well so Google Sign-In works in release APKs.
 
 ---
 

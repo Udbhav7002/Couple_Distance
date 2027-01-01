@@ -153,14 +153,14 @@ class ChallengerWidgetAdversarialTest {
                         assertEquals(resolvedStatus.displayLabel, statusChip.text.toString())
                         assertNull("SIZE $size must not contain distance_readout", inflated.findViewById<View>(R.id.distance_readout))
                     }
-                    WidgetSize.SIZE_4x3 -> {
-                        // 4x3 has BOTH status_chip and distance_readout
+                    WidgetSize.SIZE_4x2, WidgetSize.SIZE_4x3 -> {
+                        // Wide hero layouts (4x2 banner & 4x3 hero) have BOTH status_chip and distance_readout
                         val statusChip = inflated.findViewById<TextView>(R.id.status_chip)
-                        assertNotNull("SIZE_4x3 must contain status_chip", statusChip)
+                        assertNotNull("SIZE $size must contain status_chip", statusChip)
                         assertEquals(resolvedStatus.displayLabel, statusChip.text.toString())
 
                         val readout = inflated.findViewById<TextView>(R.id.distance_readout)
-                        assertNotNull("SIZE_4x3 must contain distance_readout", readout)
+                        assertNotNull("SIZE $size must contain distance_readout", readout)
                         assertTrue("Distance readout must not be empty", readout.text.isNotEmpty())
                     }
                 }

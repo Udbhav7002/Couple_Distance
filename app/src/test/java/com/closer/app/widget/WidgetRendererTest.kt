@@ -151,7 +151,14 @@ class WidgetRendererTest {
         }
         assertEquals(WidgetSize.SIZE_2x3, WidgetUpdater.resolveSize(b2x3, WidgetSize.SIZE_4x3))
 
-        // 4x3: minW >= 200
+        // 4x2: minW >= 200, shorter height
+        val b4x2 = Bundle().apply {
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 260)
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110)
+        }
+        assertEquals(WidgetSize.SIZE_4x2, WidgetUpdater.resolveSize(b4x2, WidgetSize.SIZE_4x3))
+
+        // 4x3: minW >= 200, taller height
         val b4x3 = Bundle().apply {
             putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 260)
             putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 180)

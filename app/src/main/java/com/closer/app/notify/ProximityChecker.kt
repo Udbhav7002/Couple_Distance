@@ -18,9 +18,6 @@ object ProximityChecker {
             c.settings.quietTo.first(),
         )
 
-        // Playful nudge: notify once per new partner timestamp. The very first
-        // snapshot only sets a baseline unless the nudge is fresh (e.g. arrived
-        // while the app was closed).
         val partner = state?.partner
         val nudgeAt = partner?.nudgeAtMs
         if (state != null && partner != null && nudgeAt != null && nudgeAt > 0L) {
@@ -29,7 +26,7 @@ object ProximityChecker {
             if (nudgeAt > lastSeen) {
                 val fresh = System.currentTimeMillis() - nudgeAt <= NUDGE_FRESH_MS
                 if ((lastSeen > 0L || fresh) && !quiet) {
-                    c.notifier.nudge(partner.name)
+                    c.notifier.nudge(partner.name, partner.lastNudgeType)
                 }
                 prefs.edit().putLong(key, nudgeAt).apply()
             }

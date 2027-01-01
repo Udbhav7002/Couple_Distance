@@ -1,12 +1,10 @@
 package com.closer.app.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -25,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
@@ -41,51 +40,106 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.closer.app.location.ConnectionMonitor
+import com.closer.app.location.LocationEngine
 import com.closer.app.ui.components.CloserCard
 import com.closer.app.ui.components.FrostedButton
+import com.closer.app.ui.components.GhostButton
 import com.closer.app.ui.components.GlowButton
-import com.closer.app.ui.theme.CloserColors
+import com.closer.app.ui.theme.CloserThemeDefaults
 
 @Composable
 internal fun PermissionsStep(onContinue: () -> Unit) {
+    val c = CloserThemeDefaults.colors
     val context = LocalContext.current
+    val activity = context as? Activity
     var locationGranted by remember { mutableStateOf(hasLocationPermission(context)) }
+    var backgroundGranted by remember { mutableStateOf(LocationEngine.hasBackgroundPermission(context)) }
     var notificationGranted by remember { mutableStateOf(hasNotificationPermission(context)) }
+    var batteryUnrestricted by remember { mutableStateOf(ConnectionMonitor.isIgnoringBatteryOptimizations(context)) }
     var locationRequested by remember { mutableStateOf(false) }
+    var autoAdvancing by remember { mutableStateOf(false) }
 
-    // Permissions can also be changed in system Settings; refresh when we come back.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 locationGranted = hasLocationPermission(context)
+                backgroundGranted = LocationEngine.hasBackgroundPermission(context)
                 notificationGranted = hasNotificationPermission(context)
+                batteryUnrestricted = ConnectionMonitor.isIgnoringBatteryOptimizations(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val locationLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grants ->
-        locationRequested = true
-        locationGranted = hasLocationPermission(context) || grants.values.any { it }
-    }
-
     val notificationsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         notificationGranted = granted || hasNotificationPermission(context)
+        if (autoAdvancing && hasLocationPermission(context)) {
+            autoAdvancing = false
+            onContinue()
+        } else {
+            autoAdvancing = false
+        }
+    }
+
+    val locationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        locationRequested = true
+        val granted = hasLocationPermission(context) || grants.values.any { it }
+        locationGranted = granted
+        backgroundGranted = LocationEngine.hasBackgroundPermission(context)
+        if (granted && autoAdvancing) {
+            if (Build.VERSION.SDK_INT >= 33 && !hasNotificationPermission(context)) {
+                notificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                autoAdvancing = false
+                onContinue()
+            }
+        } else {
+            autoAdvancing = false
+        }
+    }
+
+    val canShowLocationDialog = !locationRequested || activity == null ||
+        ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.ACCESS_FINE_LOCATION) ||
+        ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.ACCESS_COARSE_LOCATION)
+    val permanentlyDenied = locationRequested && !locationGranted && !canShowLocationDialog
+
+    val startGuidedGrant: () -> Unit = {
+        when {
+            !locationGranted && !permanentlyDenied -> {
+                autoAdvancing = true
+                locationLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                    ),
+                )
+            }
+            !locationGranted -> openAppDetails(context)
+            Build.VERSION.SDK_INT >= 33 && !notificationGranted -> {
+                autoAdvancing = true
+                notificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            else -> onContinue()
+        }
     }
 
     Column(
@@ -102,203 +156,175 @@ internal fun PermissionsStep(onContinue: () -> Unit) {
             fontSize = 30.sp,
             fontWeight = FontWeight.ExtraBold,
             letterSpacing = (-0.8).sp,
-            color = CloserColors.TextPrimary,
+            color = c.textPrimary,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Two quick permissions keep your distance fresh and let you know when you're close.",
+            text = "One quick tap lets Closer measure your distance and send sweet nudges.",
             fontSize = 14.sp,
-            color = CloserColors.TextSecondary,
+            color = c.textSecondary,
             textAlign = TextAlign.Center,
             lineHeight = 21.sp,
             modifier = Modifier.padding(horizontal = 6.dp),
         )
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(22.dp))
 
-        // Location
-        CloserCard(
-            modifier = Modifier.fillMaxWidth(),
-            accent = locationGranted,
-            contentPadding = 18.dp,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconTile(
-                    icon = Icons.Rounded.LocationOn,
-                    tint = CloserColors.Mint,
-                    size = 44.dp,
-                    iconSize = 22.dp,
+        CloserCard(modifier = Modifier.fillMaxWidth(), accent = locationGranted, contentPadding = 16.dp) {
+            PermissionStatusRow(
+                icon = Icons.Rounded.LocationOn,
+                tint = c.mint,
+                title = "Location",
+                subtitle = "Measures your live distance",
+                granted = locationGranted,
+            )
+            if (Build.VERSION.SDK_INT >= 33) {
+                Spacer(Modifier.height(14.dp))
+                RowDivider()
+                Spacer(Modifier.height(14.dp))
+                PermissionStatusRow(
+                    icon = Icons.Rounded.Notifications,
+                    tint = c.roseSoft,
+                    title = "Nudges & alerts",
+                    subtitle = "Sweet pings when they miss you or are nearby",
+                    granted = notificationGranted,
                 )
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Location",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = CloserColors.TextPrimary,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = "Your live distance",
-                        fontSize = 12.sp,
-                        color = CloserColors.TextSecondary,
-                        lineHeight = 17.sp,
-                    )
-                }
-                if (locationGranted) {
-                    Spacer(Modifier.width(8.dp))
-                    GrantedPill()
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            when {
-                locationGranted -> Unit
-                locationRequested -> {
-                    Text(
-                        text = "Location is still off. Turn it on for Closer in App settings, then come back.",
-                        fontSize = 12.sp,
-                        color = CloserColors.Amber,
-                        lineHeight = 18.sp,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    FrostedButton(
-                        text = "Open app settings",
-                        onClick = { openAppSettings(context) },
-                        icon = Icons.Rounded.Settings,
-                    )
-                }
-                else -> {
-                    FrostedButton(
-                        text = "Allow location",
-                        onClick = {
-                            locationLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                                ),
-                            )
-                        },
-                        icon = Icons.Rounded.LocationOn,
-                        tint = CloserColors.MintSoft,
-                    )
-                }
             }
         }
 
-        Spacer(Modifier.height(14.dp))
-
-        // Notifications (Android 13+)
-        if (Build.VERSION.SDK_INT >= 33) {
-            CloserCard(
-                modifier = Modifier.fillMaxWidth(),
-                accent = notificationGranted,
-                contentPadding = 18.dp,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconTile(
-                        icon = Icons.Rounded.Notifications,
-                        tint = CloserColors.RoseSoft,
-                        size = 44.dp,
-                        iconSize = 22.dp,
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Nearby alerts",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = CloserColors.TextPrimary,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "Ping when you're close",
-                            fontSize = 12.sp,
-                            color = CloserColors.TextSecondary,
-                            lineHeight = 17.sp,
-                        )
-                    }
-                    if (notificationGranted) {
-                        Spacer(Modifier.width(8.dp))
-                        GrantedPill()
-                    }
-                }
-                if (!notificationGranted) {
-                    Spacer(Modifier.height(14.dp))
-                    FrostedButton(
-                        text = "Allow notifications",
-                        onClick = { notificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                        icon = Icons.Rounded.Notifications,
-                        tint = CloserColors.RoseSoft,
-                    )
-                }
-            }
+        if (permanentlyDenied) {
             Spacer(Modifier.height(14.dp))
-        }
-
-        if (!locationGranted) {
-            Spacer(Modifier.height(4.dp))
             Text(
-                text = "Location is required to measure distance.",
+                text = "Location was turned off. Open settings → Permissions → Location to turn it back on.",
                 fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = CloserColors.Amber,
+                color = c.amber,
                 textAlign = TextAlign.Center,
+                lineHeight = 18.sp,
             )
-            Spacer(Modifier.height(12.dp))
-        } else {
-            Spacer(Modifier.height(8.dp))
         }
 
-        GlowButton(
-            text = "Continue",
-            onClick = onContinue,
-            enabled = locationGranted,
-            icon = Icons.AutoMirrored.Rounded.ArrowForward,
-        )
-        Spacer(Modifier.height(18.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = Icons.Rounded.Lock,
-                contentDescription = null,
-                tint = CloserColors.TextTertiary,
-                modifier = Modifier.size(12.dp),
+        // Optional extras shown gently without blocking progress.
+        if ((locationGranted && !backgroundGranted && Build.VERSION.SDK_INT >= 29) || !batteryUnrestricted) {
+            Spacer(Modifier.height(14.dp))
+            CloserCard(modifier = Modifier.fillMaxWidth(), contentPadding = 16.dp) {
+                Text(
+                    text = "Optional for instant background updates",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.textTertiary,
+                )
+                if (locationGranted && !backgroundGranted && Build.VERSION.SDK_INT >= 29) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconTile(icon = Icons.Rounded.LocationOn, tint = c.violetSoft, size = 34.dp, iconSize = 17.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Allow all the time", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
+                            Text("Keeps distance live while app is closed", fontSize = 12.sp, color = c.textSecondary)
+                        }
+                        GhostButton(text = "Open", onClick = { openAppDetails(context) }, contentColor = c.roseSoft)
+                    }
+                }
+                if (!batteryUnrestricted) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconTile(icon = Icons.Rounded.BatteryChargingFull, tint = c.violetSoft, size = 34.dp, iconSize = 17.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Keep awake", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
+                            Text("Prevents Android from pausing updates", fontSize = 12.sp, color = c.textSecondary)
+                        }
+                        GhostButton(
+                            text = "Allow",
+                            onClick = { requestIgnoreBatteryOptimizations(context) },
+                            contentColor = c.roseSoft,
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(22.dp))
+
+        if (permanentlyDenied) {
+            FrostedButton(
+                text = "Open app settings",
+                onClick = { openAppDetails(context) },
+                icon = Icons.Rounded.Settings,
             )
+        } else {
+            GlowButton(
+                text = if (locationGranted && (Build.VERSION.SDK_INT < 33 || notificationGranted)) {
+                    "Continue"
+                } else {
+                    "Allow & continue"
+                },
+                onClick = startGuidedGrant,
+                icon = Icons.AutoMirrored.Rounded.ArrowForward,
+            )
+        }
+
+        if (locationGranted && Build.VERSION.SDK_INT >= 33 && !notificationGranted) {
+            Spacer(Modifier.height(6.dp))
+            GhostButton(
+                text = "Skip notifications for now",
+                onClick = onContinue,
+                contentColor = c.textTertiary,
+            )
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Lock, contentDescription = null, tint = c.textTertiary, modifier = Modifier.size(12.dp))
             Spacer(Modifier.width(6.dp))
             Text(
-                text = "Zero location history · Sealed end-to-end",
+                text = "Zero location history · Private to you two",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
-                color = CloserColors.TextTertiary,
+                color = c.textTertiary,
             )
         }
     }
 }
 
 @Composable
+private fun PermissionStatusRow(
+    icon: ImageVector,
+    tint: Color,
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+) {
+    val c = CloserThemeDefaults.colors
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconTile(icon = icon, tint = tint, size = 42.dp, iconSize = 21.dp)
+        Spacer(Modifier.width(13.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
+            Text(subtitle, fontSize = 12.sp, color = c.textSecondary, lineHeight = 16.sp)
+        }
+        if (granted) {
+            Spacer(Modifier.width(8.dp))
+            GrantedPill()
+        }
+    }
+}
+
+@Composable
 private fun GrantedPill() {
+    val c = CloserThemeDefaults.colors
     val shape = RoundedCornerShape(50)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .clip(shape)
-            .background(CloserColors.Mint.copy(alpha = 0.14f))
-            .border(1.dp, CloserColors.Mint.copy(alpha = 0.32f), shape)
+            .background(c.mint.copy(alpha = 0.14f))
+            .border(1.dp, c.mint.copy(alpha = 0.34f), shape)
             .padding(horizontal = 9.dp, vertical = 5.dp),
     ) {
-        Icon(
-            imageVector = Icons.Rounded.Check,
-            contentDescription = null,
-            tint = CloserColors.MintSoft,
-            modifier = Modifier.size(12.dp),
-        )
+        Icon(Icons.Rounded.Check, contentDescription = null, tint = c.mintSoft, modifier = Modifier.size(12.dp))
         Spacer(Modifier.width(4.dp))
-        Text(
-            text = "Allowed",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = CloserColors.MintSoft,
-            maxLines = 1,
-        )
+        Text("Ready", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c.mintSoft, maxLines = 1)
     }
 }
 
@@ -307,16 +333,5 @@ private fun hasLocationPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
 private fun hasNotificationPermission(context: Context): Boolean =
-    if (Build.VERSION.SDK_INT >= 33) {
+    Build.VERSION.SDK_INT < 33 ||
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    } else {
-        true
-    }
-
-private fun openAppSettings(context: Context) {
-    val intent = Intent(
-        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-        Uri.fromParts("package", context.packageName, null),
-    )
-    context.startActivity(intent)
-}

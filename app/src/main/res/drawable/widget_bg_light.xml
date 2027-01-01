@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Creamy Blush Pastel gradient base -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="30dp" />
+            <gradient
+                android:angle="315"
+                android:startColor="#FAFFFFFF"
+                android:centerColor="#F8FFF2F0"
+                android:endColor="#FAFFE7EC"
+                android:type="linear" />
+        </shape>
+    </item>
+    <!-- Soft strawberry aurora glow behind the spectacles -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="30dp" />
+            <gradient
+                android:centerX="0.5"
+                android:centerY="0.40"
+                android:gradientRadius="160dp"
+                android:startColor="#3BFF8DAA"
+                android:centerColor="#1AFFB2C2"
+                android:endColor="#00FFB2C2"
+                android:type="radial" />
+        </shape>
+    </item>
+    <!-- Soft pastel lavender mist top-right -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="30dp" />
+            <gradient
+                android:centerX="0.88"
+                android:centerY="0.14"
+                android:gradientRadius="120dp"
+                android:startColor="#34CFC7FF"
+                android:endColor="#00CFC7FF"
+                android:type="radial" />
+        </shape>
+    </item>
+    <!-- Soft rose-tinted rim border -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="30dp" />
+            <stroke
+                android:width="1dp"
+                android:color="#40D4879B" />
+        </shape>
+    </item>
+</layer-list>

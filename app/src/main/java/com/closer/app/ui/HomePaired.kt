@@ -1,12 +1,22 @@
 package com.closer.app.ui
 
 import android.content.Context
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,19 +25,26 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
 import androidx.compose.material.icons.rounded.Eco
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.LocationOff
+import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.VolunteerActivism
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,26 +71,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.closer.app.data.CoupleState
 import com.closer.app.data.MemberProfile
+import com.closer.app.data.NudgeType
 import com.closer.app.data.ShareMode
 import com.closer.app.location.DistanceMath
 import com.closer.app.location.DistanceMilestone
 import com.closer.app.ui.components.CloserCard
 import com.closer.app.ui.components.CloserSwitch
 import com.closer.app.ui.components.FrostedButton
-import com.closer.app.ui.components.GlowButton
+import com.closer.app.ui.components.GhostButton
 import com.closer.app.ui.components.LensAvatar
 import com.closer.app.ui.components.Reveal
 import com.closer.app.ui.components.SegmentedOptions
-import com.closer.app.ui.theme.CloserColors
+import com.closer.app.ui.components.pressScale
+import com.closer.app.ui.theme.CloserThemeDefaults
 import kotlinx.coroutines.delay
 
 private val RADIUS_OPTIONS = listOf(100 to "100 m", 200 to "200 m", 500 to "500 m")
 
-/**
- * Home content once both partners are linked. Keeps every behaviour of the
- * original screen (milestone celebration, nudges, radius, mode, sharing)
- * while presenting it as a designed, staggered story.
- */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PairedContent(
     vm: AppViewModel,
@@ -81,7 +96,9 @@ fun PairedContent(
     partner: MemberProfile,
     refreshing: Boolean,
     mode: ShareMode,
+    widgetPromptDismissed: Boolean = true,
 ) {
+    val c = CloserThemeDefaults.colors
     val mine = state.me.lastLocation
     val theirs = partner.lastLocation
     val distance = if (mine != null && theirs != null) {
@@ -97,9 +114,6 @@ fun PairedContent(
     }
     val milestoneKey = "highest_${state.coupleId}"
 
-    // Micro-celebrate when the two of you cross into a closer tier (same city,
-    // within reach, same room): short rose glow + haptic + popping pill.
-    // The highest celebrated tier is persisted per couple so it never repeats.
     var lastMilestoneRank by rememberSaveable(state.coupleId) {
         mutableStateOf(milestonePrefs.getInt(milestoneKey, -1))
     }
@@ -123,12 +137,11 @@ fun PairedContent(
     }
     LaunchedEffect(celebrationToken) {
         if (celebrationToken > 0) {
-            delay(1800)
+            delay(2000)
             celebrating = false
         }
     }
 
-    // Keep "2m ago" labels honest even when no new state arrives (Eco mode).
     var nowTick by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -137,15 +150,19 @@ fun PairedContent(
         }
     }
 
-    // Playful nudge: one tap sends a timestamp through the private couple channel.
-    var nudgeCooldown by remember { mutableStateOf(false) }
+    var activeNudge by remember { mutableStateOf<NudgeType?>(null) }
     var nudgeBeat by remember { mutableIntStateOf(0) }
-    LaunchedEffect(nudgeCooldown) {
-        if (nudgeCooldown) {
-            delay(2500)
-            nudgeCooldown = false
+    LaunchedEffect(nudgeBeat) {
+        if (nudgeBeat > 0) {
+            delay(1200)
+            activeNudge = null
         }
     }
+
+    val accuracyNote = if (mine != null && theirs != null && distance != null && distance <= 25.0) {
+        val worstAcc = maxOf(mine.accuracyM, theirs.accuracyM).toInt()
+        if (worstAcc >= 3) "GPS varies ~±$worstAcc m indoors" else null
+    } else null
 
     val makingTracks = refreshing || (mode == ShareMode.LIVE && state.me.sharingOn && partner.sharingOn)
 
@@ -154,15 +171,20 @@ fun PairedContent(
             HeroStage(
                 myInitial = state.me.initial,
                 myColorIndex = state.me.colorIndex,
+                myAvatarId = state.me.avatarId,
                 partnerInitial = partner.initial,
                 partnerColorIndex = partner.colorIndex,
+                partnerAvatarId = partner.avatarId,
                 partnerName = partner.name.ifBlank { "Partner" },
+                partnerBatteryPct = partner.battery,
+                partnerIsCharging = partner.charging,
                 distanceM = distance,
                 nearby = nearby,
                 celebrating = celebrating,
                 refreshing = refreshing,
                 makingTracks = makingTracks,
                 milestone = milestone,
+                accuracyNote = accuracyNote,
                 bearing = bearing,
                 mode = mode,
                 mySharingOn = state.me.sharingOn,
@@ -170,35 +192,79 @@ fun PairedContent(
                 partnerUpdatedAtMs = theirs?.timestampMs,
                 nowMs = nowTick,
                 nudgeBeat = nudgeBeat,
+                celebrationToken = celebrationToken,
             )
         }
 
-        Reveal(delayMillis = 70) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                GlowButton(
-                    text = if (nudgeCooldown) "Nudge sent" else "Send a nudge",
-                    onClick = {
-                        nudgeCooldown = true
-                        nudgeBeat += 1
-                        vm.sendNudge()
+        // Sweet quick-reaction nudge tray
+        Reveal(delayMillis = 60) {
+            CloserCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Send a sweet nudge",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = c.textPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (activeNudge != null) {
+                        Text(
+                            text = "${activeNudge?.label} sent!",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.roseSoft,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    NudgeType.entries.forEach { type ->
+                        NudgeReactionPill(
+                            type = type,
+                            active = activeNudge == type,
+                            enabled = activeNudge == null,
+                            onClick = {
+                                activeNudge = type
+                                nudgeBeat += 1
+                                playNudgeHaptic(context, type.hapticPatternMs)
+                                vm.sendNudge(type)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!widgetPromptDismissed) {
+            Reveal(delayMillis = 80) {
+                WidgetPromptCard(
+                    onPin = {
+                        if (!vm.pinWidget()) {
+                            Toast.makeText(context, "Long-press your home screen to add Closer", Toast.LENGTH_SHORT).show()
+                        }
+                        vm.dismissWidgetPrompt()
                     },
-                    enabled = !nudgeCooldown,
-                    icon = Icons.Rounded.Favorite,
-                    iconBeat = nudgeCooldown,
-                    modifier = Modifier.weight(1f),
-                )
-                FrostedButton(
-                    text = if (refreshing) "Syncing…" else "Refresh",
-                    onClick = { vm.refresh() },
-                    enabled = !refreshing,
-                    icon = Icons.Rounded.Refresh,
-                    iconSpin = refreshing,
-                    modifier = Modifier.weight(1f),
+                    onDismiss = { vm.dismissWidgetPrompt() },
                 )
             }
+        }
+
+        Reveal(delayMillis = 100) {
+            FrostedButton(
+                text = if (refreshing) "Syncing live distance…" else "Refresh distance",
+                onClick = { vm.refresh() },
+                enabled = !refreshing,
+                icon = Icons.Rounded.Refresh,
+                iconSpin = refreshing,
+                height = 50.dp,
+            )
         }
 
         Reveal(delayMillis = 140) {
@@ -225,6 +291,125 @@ fun PairedContent(
 }
 
 @Composable
+private fun WidgetPromptCard(
+    onPin: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = CloserThemeDefaults.colors
+    CloserCard(modifier = Modifier.fillMaxWidth(), accent = true, contentPadding = 16.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconTile(icon = Icons.Rounded.Widgets, tint = c.roseSoft, size = 40.dp, iconSize = 20.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "See each other at a glance",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.textPrimary,
+                )
+                Text(
+                    text = "Add the cute widget to your home screen.",
+                    fontSize = 12.sp,
+                    color = c.textSecondary,
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FrostedButton(
+                text = "Add widget",
+                onClick = onPin,
+                icon = Icons.Rounded.Widgets,
+                tint = c.roseSoft,
+                height = 46.dp,
+                modifier = Modifier.weight(1f),
+            )
+            GhostButton(
+                text = "Not now",
+                onClick = onDismiss,
+                contentColor = c.textTertiary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun NudgeReactionPill(
+    type: NudgeType,
+    active: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = CloserThemeDefaults.colors
+    val interaction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(18.dp)
+    val icon = when (type) {
+        NudgeType.MISS_YOU -> Icons.Rounded.Favorite
+        NudgeType.HUG -> Icons.Rounded.VolunteerActivism
+        NudgeType.KISS -> Icons.Rounded.AutoAwesome
+        NudgeType.ON_MY_WAY -> Icons.AutoMirrored.Rounded.DirectionsRun
+        NudgeType.HEARTBEAT -> Icons.Rounded.MonitorHeart
+    }
+    val accent = when (type) {
+        NudgeType.MISS_YOU -> c.rose
+        NudgeType.HUG -> c.coral
+        NudgeType.KISS -> c.roseSoft
+        NudgeType.ON_MY_WAY -> c.mint
+        NudgeType.HEARTBEAT -> c.violet
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .pressScale(interaction, 0.93f)
+            .clip(shape)
+            .background(
+                if (active) accent else accent.copy(alpha = if (c.isDark) 0.16f else 0.12f),
+            )
+            .border(1.dp, accent.copy(alpha = if (active) 0.9f else 0.34f), shape)
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = "Send ${type.label}",
+                onClick = onClick,
+            )
+            .padding(horizontal = 13.dp, vertical = 10.dp),
+    ) {
+        Icon(
+            imageVector = if (active) Icons.Rounded.FavoriteBorder else icon,
+            contentDescription = null,
+            tint = if (active) Color.White else accent,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = type.label,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (active) Color.White else c.textPrimary,
+            maxLines = 1,
+        )
+    }
+}
+
+private fun playNudgeHaptic(context: Context, pattern: LongArray) {
+    runCatching {
+        val vibrator = if (Build.VERSION.SDK_INT >= 31) {
+            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+        vibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+    }
+}
+
+@Composable
 private fun PresenceCard(
     state: CoupleState,
     partner: MemberProfile,
@@ -236,8 +421,11 @@ private fun PresenceCard(
             role = "You",
             initial = state.me.initial,
             colorIndex = state.me.colorIndex,
+            avatarId = state.me.avatarId,
             timestampMs = state.me.lastLocation?.timestampMs,
             sharingOn = state.me.sharingOn,
+            batteryPct = state.me.battery,
+            isCharging = state.me.charging,
             nowMs = nowMs,
             isMe = true,
         )
@@ -247,8 +435,11 @@ private fun PresenceCard(
             role = "Partner",
             initial = partner.initial,
             colorIndex = partner.colorIndex,
+            avatarId = partner.avatarId,
             timestampMs = partner.lastLocation?.timestampMs,
             sharingOn = partner.sharingOn,
+            batteryPct = partner.battery,
+            isCharging = partner.charging,
             nowMs = nowMs,
             isMe = false,
         )
@@ -261,49 +452,49 @@ private fun PresenceRow(
     role: String,
     initial: String,
     colorIndex: Int,
+    avatarId: String?,
     timestampMs: Long?,
     sharingOn: Boolean,
+    batteryPct: Int?,
+    isCharging: Boolean?,
     nowMs: Long,
     isMe: Boolean,
 ) {
+    val c = CloserThemeDefaults.colors
     val fresh = timestampMs != null && nowMs - timestampMs < 15 * 60_000L
     val dotColor = when {
-        !sharingOn || timestampMs == null -> CloserColors.TextTertiary
-        fresh -> CloserColors.Mint
-        else -> CloserColors.Amber
+        !sharingOn || timestampMs == null -> c.textTertiary
+        fresh -> c.mint
+        else -> c.amber
+    }
+    val battNote = when {
+        isCharging == true && batteryPct != null -> " · charging $batteryPct%"
+        isCharging == true -> " · charging"
+        batteryPct != null && batteryPct in 0..20 -> " · $batteryPct% battery"
+        else -> ""
     }
     val statusLine = when {
         !sharingOn -> if (isMe) "Sharing paused — they can't see you" else "Paused sharing their location"
         timestampMs == null -> "Waiting for a location fix"
-        isMe -> "Sharing · updated ${DistanceMath.relativeTime(timestampMs, nowMs)}"
-        fresh -> "Updated ${DistanceMath.relativeTime(timestampMs, nowMs)}"
-        else -> "Last seen ${DistanceMath.relativeTime(timestampMs, nowMs)}"
+        isMe -> "Sharing · ${DistanceMath.relativeTime(timestampMs, nowMs)}$battNote"
+        fresh -> "Updated ${DistanceMath.relativeTime(timestampMs, nowMs)}$battNote"
+        else -> "Last seen ${DistanceMath.relativeTime(timestampMs, nowMs)}$battNote"
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
     ) {
         Box {
-            LensAvatar(
-                initial = initial,
-                colorIndex = colorIndex,
-                size = 46.dp,
-                dimmed = !sharingOn,
-            )
+            LensAvatar(initial = initial, colorIndex = colorIndex, avatarId = avatarId, size = 46.dp, dimmed = !sharingOn)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .size(15.dp)
                     .clip(CircleShape)
-                    .background(CloserColors.Surface)
+                    .background(c.surface)
                     .padding(3.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
+                Box(modifier = Modifier.fillMaxSize().clip(CircleShape).background(dotColor))
             }
         }
         Spacer(Modifier.width(13.dp))
@@ -313,7 +504,7 @@ private fun PresenceRow(
                     text = name,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (sharingOn) CloserColors.TextPrimary else CloserColors.TextSecondary,
+                    color = if (sharingOn) c.textPrimary else c.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
@@ -326,7 +517,7 @@ private fun PresenceRow(
                 text = statusLine,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
-                color = CloserColors.TextSecondary,
+                color = c.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -336,11 +527,12 @@ private fun PresenceRow(
 
 @Composable
 private fun RoleTag(role: String, isMe: Boolean) {
+    val c = CloserThemeDefaults.colors
     val shape = RoundedCornerShape(50)
     Box(
         modifier = Modifier
             .clip(shape)
-            .background(if (isMe) CloserColors.Rose.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f))
+            .background(if (isMe) c.rose.copy(alpha = 0.14f) else c.field)
             .padding(horizontal = 7.dp, vertical = 2.dp),
     ) {
         Text(
@@ -348,7 +540,7 @@ private fun RoleTag(role: String, isMe: Boolean) {
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.3.sp,
-            color = if (isMe) CloserColors.RoseSoft else CloserColors.TextTertiary,
+            color = if (isMe) c.roseSoft else c.textTertiary,
             maxLines = 1,
         )
     }
@@ -360,19 +552,18 @@ private fun SharingCard(
     partnerName: String,
     onToggle: (Boolean) -> Unit,
 ) {
+    val c = CloserThemeDefaults.colors
     val haptic = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(26.dp)
-    val borderBrush = if (sharingOn) {
-        CloserColors.CardStrokeBrush
-    } else {
-        Brush.verticalGradient(listOf(CloserColors.Amber.copy(alpha = 0.45f), Color(0x08FFFFFF)))
-    }
+    val shape = RoundedCornerShape(28.dp)
+    val borderBrush = if (sharingOn) c.cardStrokeBrush else Brush.verticalGradient(
+        listOf(c.amber.copy(alpha = 0.48f), c.amber.copy(alpha = 0.10f)),
+    )
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(CloserColors.CardBrush)
+            .background(c.cardBrush)
             .border(1.dp, borderBrush, shape)
             .toggleable(
                 value = sharingOn,
@@ -386,7 +577,7 @@ private fun SharingCard(
     ) {
         IconTile(
             icon = if (sharingOn) Icons.Rounded.MyLocation else Icons.Rounded.LocationOff,
-            tint = if (sharingOn) CloserColors.RoseSoft else CloserColors.Amber,
+            tint = if (sharingOn) c.roseSoft else c.amber,
             size = 42.dp,
             iconSize = 20.dp,
         )
@@ -396,17 +587,13 @@ private fun SharingCard(
                 text = if (sharingOn) "Sharing your location" else "Location sharing paused",
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = CloserColors.TextPrimary,
+                color = c.textPrimary,
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = if (sharingOn) {
-                    "Only $partnerName can see your live distance"
-                } else {
-                    "Nothing is shared until you turn it back on"
-                },
+                text = if (sharingOn) "Only $partnerName can see your live distance" else "Nothing is shared until you turn it back on",
                 fontSize = 12.sp,
-                color = CloserColors.TextSecondary,
+                color = c.textSecondary,
                 lineHeight = 17.sp,
             )
         }
@@ -422,20 +609,16 @@ private fun PreferencesCard(
     onRadius: (Int) -> Unit,
     onMode: (ShareMode) -> Unit,
 ) {
+    val c = CloserThemeDefaults.colors
     CloserCard(modifier = Modifier.fillMaxWidth(), contentPadding = 18.dp) {
         SectionHeader(
             icon = Icons.Rounded.NotificationsActive,
-            tint = CloserColors.RoseSoft,
+            tint = c.roseSoft,
             title = "Nearby alert radius",
-            caption = "You'll both get a gentle nudge when you're closer than this.",
+            caption = "You'll both get a sweet nudge when you're closer than this.",
         )
         Spacer(Modifier.height(12.dp))
-        SegmentedOptions(
-            options = RADIUS_OPTIONS,
-            selected = radiusM,
-            onSelect = onRadius,
-            accent = CloserColors.RoseDeep,
-        )
+        SegmentedOptions(options = RADIUS_OPTIONS, selected = radiusM, onSelect = onRadius, accent = c.roseDeep)
 
         Spacer(Modifier.height(18.dp))
         RowDivider()
@@ -443,72 +626,55 @@ private fun PreferencesCard(
 
         SectionHeader(
             icon = Icons.Rounded.Bolt,
-            tint = CloserColors.VioletSoft,
+            tint = c.violetSoft,
             title = "Update mode",
-            caption = "How often your location stays fresh for each other.",
+            caption = "Adaptive Live keeps you instantly in sync while saving battery when still.",
         )
         Spacer(Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            ModeTile(
-                selected = mode == ShareMode.ECO,
-                icon = Icons.Rounded.Eco,
-                accent = CloserColors.Mint,
-                title = "Eco",
-                subtitle = "On tap + every 15 min",
-                onClick = { onMode(ShareMode.ECO) },
-                modifier = Modifier.weight(1f),
-            )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ModeTile(
                 selected = mode == ShareMode.LIVE,
                 icon = Icons.Rounded.Bolt,
-                accent = CloserColors.VioletSoft,
+                accent = c.violetSoft,
                 title = "Live",
-                subtitle = "Updates as you move",
+                subtitle = "Instant & adaptive",
                 onClick = { onMode(ShareMode.LIVE) },
+                modifier = Modifier.weight(1f),
+            )
+            ModeTile(
+                selected = mode == ShareMode.ECO,
+                icon = Icons.Rounded.Eco,
+                accent = c.mint,
+                title = "Eco",
+                subtitle = "On tap + 15 min",
+                onClick = { onMode(ShareMode.ECO) },
                 modifier = Modifier.weight(1f),
             )
         }
         Spacer(Modifier.height(10.dp))
         Text(
             text = if (mode == ShareMode.LIVE) {
-                "Keeps your widget fresh while you move, in a quiet foreground service."
+                "Recommended: keeps your distance and nudges instant via a quiet service that powers down when you stay still."
             } else {
-                "Battery-friendly: updates on tap, on open, and every 15 minutes."
+                "Extra battery saving: refreshes on tap, on open, and every 15 minutes."
             },
             fontSize = 12.sp,
-            color = CloserColors.TextTertiary,
+            color = c.textTertiary,
             lineHeight = 17.sp,
         )
     }
 }
 
 @Composable
-private fun SectionHeader(
-    icon: ImageVector,
-    tint: Color,
-    title: String,
-    caption: String,
-) {
+private fun SectionHeader(icon: ImageVector, tint: Color, title: String, caption: String) {
+    val c = CloserThemeDefaults.colors
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconTile(icon = icon, tint = tint, size = 38.dp, iconSize = 19.dp)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = CloserColors.TextPrimary,
-            )
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
             Spacer(Modifier.height(1.dp))
-            Text(
-                text = caption,
-                fontSize = 12.sp,
-                color = CloserColors.TextSecondary,
-                lineHeight = 16.sp,
-            )
+            Text(caption, fontSize = 12.sp, color = c.textSecondary, lineHeight = 16.sp)
         }
     }
 }
@@ -523,18 +689,19 @@ private fun ModeTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val c = CloserThemeDefaults.colors
     val haptic = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(20.dp)
     val borderColor by animateColorAsState(
-        targetValue = if (selected) accent.copy(alpha = 0.60f) else Color.White.copy(alpha = 0.07f),
+        targetValue = if (selected) accent.copy(alpha = 0.65f) else c.stroke,
         label = "mode-border",
     )
     Column(
         modifier = modifier
             .clip(shape)
             .background(
-                if (selected) Brush.verticalGradient(listOf(accent.copy(alpha = 0.20f), accent.copy(alpha = 0.05f)))
-                else Brush.verticalGradient(listOf(CloserColors.Field, CloserColors.Field)),
+                if (selected) Brush.verticalGradient(listOf(accent.copy(alpha = 0.22f), accent.copy(alpha = 0.06f)))
+                else Brush.verticalGradient(listOf(c.field, c.field)),
             )
             .border(1.dp, borderColor, shape)
             .selectable(
@@ -555,37 +722,17 @@ private fun ModeTile(
                     .size(20.dp)
                     .clip(CircleShape)
                     .background(if (selected) accent else Color.Transparent)
-                    .border(
-                        width = 1.5.dp,
-                        color = if (selected) accent else Color.White.copy(alpha = 0.22f),
-                        shape = CircleShape,
-                    ),
+                    .border(1.5.dp, if (selected) accent else c.strokeStrong, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 if (selected) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = null,
-                        tint = CloserColors.InkOnLight,
-                        modifier = Modifier.size(13.dp),
-                    )
+                    Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
                 }
             }
         }
         Spacer(Modifier.height(12.dp))
-        Text(
-            text = title,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold,
-            color = CloserColors.TextPrimary,
-        )
+        Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = c.textPrimary)
         Spacer(Modifier.height(2.dp))
-        Text(
-            text = subtitle,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            color = if (selected) CloserColors.TextSecondary else CloserColors.TextTertiary,
-            lineHeight = 16.sp,
-        )
+        Text(subtitle, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (selected) c.textSecondary else c.textTertiary)
     }
 }

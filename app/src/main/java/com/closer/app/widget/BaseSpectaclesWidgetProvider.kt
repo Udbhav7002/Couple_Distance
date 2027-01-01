@@ -5,17 +5,21 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
+import com.closer.app.MainActivity
 import com.closer.app.data.SnapshotStore
 import com.closer.app.refresh.Refresher
+import com.closer.app.util.suspendRunCatching
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Base provider for all Closer spectacles widget sizes (1x2, 1x3, 2x3, 4x3).
- * Handles periodic updates, option resizes, and asynchronous manual refresh broadcasts.
+ * Bounds `goAsync()` strictly below Android's 10 s broadcast ANR ceiling and
+ * always provides a non-null fallback launch intent.
  */
 abstract class BaseSpectaclesWidgetProvider(
     private val defaultSize: WidgetSize,
@@ -44,14 +48,18 @@ abstract class BaseSpectaclesWidgetProvider(
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         when (intent.action) {
+            Intent.ACTION_CONFIGURATION_CHANGED -> WidgetUpdater.renderAll(context)
             ACTION_REFRESH, ACTION_NUDGE -> {
                 val isNudge = intent.action == ACTION_NUDGE
                 val pending = goAsync()
                 val handler = CoroutineExceptionHandler { _, _ -> }
                 CoroutineScope(SupervisorJob() + Dispatchers.IO + handler).launch {
                     try {
-                        runCatching {
-                            if (isNudge) Refresher.nudge(context) else Refresher.refresh(context)
+                        // Stay safely under BroadcastReceiver's 10 s ANR ceiling.
+                        withTimeoutOrNull(BROADCAST_TIMEOUT_MS) {
+                            suspendRunCatching {
+                                if (isNudge) Refresher.nudge(context) else Refresher.refresh(context)
+                            }
                         }
                     } finally {
                         pending.finish()
@@ -64,6 +72,7 @@ abstract class BaseSpectaclesWidgetProvider(
     companion object {
         const val ACTION_REFRESH = "com.closer.app.WIDGET_REFRESH"
         const val ACTION_NUDGE = "com.closer.app.WIDGET_NUDGE"
+        private const val BROADCAST_TIMEOUT_MS = 8_500L
 
         fun refreshPendingIntent(context: Context): PendingIntent =
             PendingIntent.getBroadcast(
@@ -79,12 +88,16 @@ abstract class BaseSpectaclesWidgetProvider(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
 
-        fun openAppPendingIntent(context: Context): PendingIntent =
-            PendingIntent.getActivity(
-                context, 0,
-                context.packageManager.getLaunchIntentForPackage(context.packageName)
-                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        fun openAppPendingIntent(context: Context): PendingIntent {
+            val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+                ?: Intent(context, MainActivity::class.java)
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return PendingIntent.getActivity(
+                context,
+                0,
+                launch,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
+        }
     }
 }

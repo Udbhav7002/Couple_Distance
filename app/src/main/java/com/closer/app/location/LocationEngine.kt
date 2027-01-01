@@ -5,7 +5,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
-import android.os.BatteryManager
+import android.location.LocationManager
 import android.os.Looper
 import androidx.core.app.ActivityCompat
 import com.closer.app.data.GeoPoint
@@ -55,13 +55,16 @@ class LocationEngine(private val context: Context) {
             .build()
         return withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
+                var callbackRef: LocationCallback? = null
                 val callback = object : LocationCallback() {
                     override fun onLocationResult(result: LocationResult) {
                         result.lastLocation?.toSample()?.let { sample ->
+                            callbackRef?.let { cb -> runCatching { client.removeLocationUpdates(cb) } }
                             if (cont.isActive) cont.resume(sample)
                         }
                     }
                 }
+                callbackRef = callback
                 try {
                     client.requestLocationUpdates(request, callback, Looper.getMainLooper())
                 } catch (_: SecurityException) {
@@ -69,11 +72,7 @@ class LocationEngine(private val context: Context) {
                     return@suspendCancellableCoroutine
                 }
                 cont.invokeOnCancellation {
-                    try {
-                        client.removeLocationUpdates(callback)
-                    } catch (_: SecurityException) {
-                        // Ignored
-                    }
+                    runCatching { client.removeLocationUpdates(callback) }
                 }
             }
         }
@@ -104,22 +103,35 @@ class LocationEngine(private val context: Context) {
         fun stop() = client.removeLocationUpdates(callback)
     }
 
-    private fun getBatteryPercentage(): Int? = runCatching {
-        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-        val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-        if (pct != null && pct in 0..100) pct else null
-    }.getOrNull()
-
-    private fun Location.toSample() = LocationSample(
-        point = GeoPoint(latitude, longitude),
-        accuracyM = accuracy,
-        timestampMs = time,
-        batteryPct = getBatteryPercentage(),
-    )
+    private fun Location.toSample(): LocationSample {
+        val battery = BatteryReader.read(context)
+        return LocationSample(
+            point = GeoPoint(latitude, longitude),
+            accuracyM = accuracy,
+            timestampMs = time,
+            batteryPct = battery.percent,
+            isCharging = battery.isCharging,
+        )
+    }
 
     companion object {
         fun hasPermission(context: Context): Boolean =
             ActivityCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
                 ActivityCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+        fun hasBackgroundPermission(context: Context): Boolean =
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                ActivityCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                hasPermission(context)
+            }
+
+        fun isLocationEnabled(context: Context): Boolean = runCatching {
+            val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return@runCatching true
+            androidx.core.location.LocationManagerCompat.isLocationEnabled(lm)
+        }.getOrDefault(true)
     }
 }

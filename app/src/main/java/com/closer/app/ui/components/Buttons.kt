@@ -30,12 +30,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -49,12 +47,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.closer.app.ui.theme.CloserColors
+import com.closer.app.ui.theme.CloserThemeDefaults
 
-/**
- * Primary action: a warm ember-gradient pill with a top-lit rim, a tactile
- * press spring, optional leading icon and inline loading state.
- */
+/** Primary action button with tactile press spring, shimmer rim, and loading spinner. */
 @Composable
 fun GlowButton(
     text: String,
@@ -63,17 +58,17 @@ fun GlowButton(
     enabled: Boolean = true,
     loading: Boolean = false,
     icon: ImageVector? = null,
-    gradient: Brush = CloserColors.RoseGradient,
+    gradient: Brush = CloserThemeDefaults.colors.roseGradient,
     height: Dp = 56.dp,
     iconBeat: Boolean = false,
 ) {
+    val c = CloserThemeDefaults.colors
     val haptic = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val reduced = rememberReducedMotion()
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(20.dp)
     val active = enabled || loading
 
-    // Only run (and only read at layer time) when the beat is requested.
     val beat = if (iconBeat && !reduced) {
         rememberInfiniteTransition(label = "icon-beat").animateFloat(
             initialValue = 1f,
@@ -85,7 +80,7 @@ fun GlowButton(
             label = "icon-beat-scale",
         )
     } else null
-    val contentColor = if (active) CloserColors.TextOnAccent else CloserColors.TextTertiary
+    val contentColor = if (active) c.textOnAccent else c.textTertiary
 
     Box(
         modifier = modifier
@@ -93,14 +88,10 @@ fun GlowButton(
             .height(height)
             .pressScale(interaction)
             .clip(shape)
-            .background(
-                if (active) gradient
-                else SolidColor(CloserColors.SurfaceRaised),
-            )
+            .background(if (active) gradient else SolidColor(c.surfaceRaised))
             .border(
                 width = 1.dp,
-                brush = if (active) CloserColors.AccentStrokeBrush
-                else SolidColor(CloserColors.Stroke),
+                brush = if (active) c.accentStrokeBrush else SolidColor(c.stroke),
                 shape = shape,
             )
             .clickable(
@@ -118,7 +109,7 @@ fun GlowButton(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = 12.dp),
+            modifier = Modifier.padding(horizontal = 14.dp),
         ) {
             if (loading) {
                 CircularProgressIndicator(
@@ -155,9 +146,7 @@ fun GlowButton(
     }
 }
 
-/**
- * Secondary action: frosted surface with a quiet hairline border.
- */
+/** Secondary pill button adapted cleanly to Blush Pastel and Afterglow themes. */
 @Composable
 fun FrostedButton(
     text: String,
@@ -167,15 +156,14 @@ fun FrostedButton(
     icon: ImageVector? = null,
     height: Dp = 56.dp,
     iconSpin: Boolean = false,
-    tint: Color = CloserColors.TextPrimary,
+    tint: Color = CloserThemeDefaults.colors.textPrimary,
 ) {
+    val c = CloserThemeDefaults.colors
     val haptic = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val reduced = rememberReducedMotion()
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(20.dp)
 
-    // Only spin while actually refreshing; read at layer time so the button
-    // never recomposes for a rotation.
     val spin = if (iconSpin && !reduced) {
         rememberInfiniteTransition(label = "icon-spin").animateFloat(
             initialValue = 0f,
@@ -194,10 +182,10 @@ fun FrostedButton(
             .height(height)
             .pressScale(interaction)
             .clip(shape)
-            .background(if (enabled) Color(0xFF1B1F2A) else Color(0xFF14171F))
+            .background(if (enabled) c.buttonSecondary else c.buttonSecondaryDisabled)
             .border(
                 width = 1.dp,
-                brush = if (enabled) CloserColors.CardStrokeBrush else SolidColor(CloserColors.Stroke),
+                brush = if (enabled) c.cardStrokeBrush else SolidColor(c.stroke),
                 shape = shape,
             )
             .clickable(
@@ -221,7 +209,7 @@ fun FrostedButton(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (enabled) tint else CloserColors.TextTertiary,
+                    tint = if (enabled) tint else c.textTertiary,
                     modifier = Modifier
                         .size(18.dp)
                         .graphicsLayer { rotationZ = spin?.value ?: 0f },
@@ -232,7 +220,7 @@ fun FrostedButton(
                 text = text,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (enabled) tint else CloserColors.TextTertiary,
+                color = if (enabled) tint else c.textTertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -240,9 +228,7 @@ fun FrostedButton(
     }
 }
 
-/**
- * Round icon-only action (settings, back, close). Always at least 48dp.
- */
+/** Round icon-only action (settings, back, close). */
 @Composable
 fun CircleIconButton(
     icon: ImageVector,
@@ -251,9 +237,9 @@ fun CircleIconButton(
     modifier: Modifier = Modifier,
     size: Dp = 48.dp,
     iconSize: Dp = 21.dp,
-    tint: Color = CloserColors.TextPrimary,
-    container: Color = Color(0xCC161922),
-    borderColor: Color = CloserColors.Stroke,
+    tint: Color = CloserThemeDefaults.colors.textPrimary,
+    container: Color = CloserThemeDefaults.colors.chipSurface,
+    borderColor: Color = CloserThemeDefaults.colors.stroke,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val haptic = LocalHapticFeedback.current
@@ -284,9 +270,7 @@ fun CircleIconButton(
     }
 }
 
-/**
- * Quiet text action for tertiary paths (edit profile, unpair).
- */
+/** Quiet text action for tertiary paths. */
 @Composable
 fun GhostButton(
     text: String,
@@ -294,11 +278,12 @@ fun GhostButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     icon: ImageVector? = null,
-    contentColor: Color = CloserColors.TextSecondary,
+    contentColor: Color = CloserThemeDefaults.colors.textSecondary,
 ) {
+    val c = CloserThemeDefaults.colors
     val interaction = remember { MutableInteractionSource() }
     val haptic = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(16.dp)
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = 48.dp)
@@ -322,7 +307,7 @@ fun GhostButton(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (enabled) contentColor else CloserColors.TextTertiary,
+                    tint = if (enabled) contentColor else c.textTertiary,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(7.dp))
@@ -331,7 +316,7 @@ fun GhostButton(
                 text = text,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (enabled) contentColor else CloserColors.TextTertiary,
+                color = if (enabled) contentColor else c.textTertiary,
             )
         }
     }
@@ -344,17 +329,18 @@ fun CloserSwitch(
     onCheckedChange: ((Boolean) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val c = CloserThemeDefaults.colors
     Switch(
         checked = checked,
         onCheckedChange = onCheckedChange,
         modifier = modifier,
         colors = SwitchDefaults.colors(
             checkedThumbColor = Color.White,
-            checkedTrackColor = CloserColors.RoseDeep,
+            checkedTrackColor = c.roseDeep,
             checkedBorderColor = Color.Transparent,
-            uncheckedThumbColor = Color(0xFFD5D9E3),
-            uncheckedTrackColor = CloserColors.SurfaceHigh,
-            uncheckedBorderColor = CloserColors.StrokeStrong,
+            uncheckedThumbColor = c.switchUncheckedThumb,
+            uncheckedTrackColor = c.surfaceHigh,
+            uncheckedBorderColor = c.strokeStrong,
         ),
     )
 }

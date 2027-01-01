@@ -1,20 +1,31 @@
 package com.closer.app.backend.relay
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import com.closer.app.backend.Backend
+import com.closer.app.backend.BackendLinkState
 import com.closer.app.backend.MemberInit
 import com.closer.app.backend.PairingException
+import com.closer.app.backend.QueuedOfflineException
 import com.closer.app.data.CoupleState
-import com.closer.app.data.GeoPoint
 import com.closer.app.data.LocationSample
 import com.closer.app.data.MemberProfile
+import com.closer.app.data.NudgeType
 import com.closer.app.data.SettingsStore
+import com.closer.app.util.suspendRunCatching
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
@@ -23,36 +34,61 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.Closeable
 import java.io.IOException
 import java.net.URI
+import java.util.Collections
+import java.util.LinkedHashMap
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 
 /**
- * Production-ready network relay implementation of [Backend] using OkHttp and SSE.
- * Supports both standalone in-process RelayServer (for tests) and global public HTTPS relay (ntfy.sh).
+ * Hardened network relay implementation of [Backend] supporting both public
+ * E2E-encrypted ntfy.sh and self-hosted [RelayServer].
+ *
+ * Delegates topic folding to [NtfyState] and offline queueing to [RelayOutbox],
+ * sharing one SSE streaming loop across both transports.
  */
 class LiveRelayBackend(
     private val context: Context? = null,
     var explicitBaseUrl: String? = null,
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS) // Bounded: a stalled relay can no longer hang a sync forever
+        .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build(),
-) : Backend {
+) : Backend, Closeable {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val authMutex = Mutex()
     @Volatile private var dynamicBaseUrl: String? = null
     @Volatile private var cachedUid: String? = null
     @Volatile private var cachedToken: String? = null
+    @Volatile private var _linkState: BackendLinkState = BackendLinkState.IDLE
+    @Volatile private var networkWakeSignal: CompletableDeferred<Unit> = CompletableDeferred()
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private val localUpdateSignals = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    private val lastMessageTimes = ConcurrentHashMap<String, Long>()
+    private val stateMapLock = Any()
+    private val ntfyStates = object : LinkedHashMap<String, NtfyState>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, NtfyState>?): Boolean {
+            if (size > MAX_CACHED_TOPICS && eldest != null) {
+                lastMessageTimes.remove(eldest.key)
+                statePrefs?.edit()?.remove(stateKey(eldest.key))?.remove(cursorKey(eldest.key))?.apply()
+                return true
+            }
+            return false
+        }
+    }
 
     private val prefs by lazy {
         context?.applicationContext?.getSharedPreferences("closer_relay_auth", Context.MODE_PRIVATE)
@@ -60,6 +96,16 @@ class LiveRelayBackend(
     private val statePrefs by lazy {
         context?.applicationContext?.getSharedPreferences("closer_relay_state", Context.MODE_PRIVATE)
     }
+    private val outbox by lazy {
+        RelayOutbox(
+            loadRaw = { statePrefs?.getString(OUTBOX_KEY, null) },
+            saveRaw = { raw -> statePrefs?.edit()?.putString(OUTBOX_KEY, raw)?.apply() },
+            maxItems = MAX_OUTBOX_ITEMS,
+        )
+    }
+
+    override val linkState: BackendLinkState get() = _linkState
+    override val pendingOutboxCount: Int get() = outbox.pendingCount
 
     val baseUrl: String
         get() {
@@ -70,77 +116,130 @@ class LiveRelayBackend(
             return SettingsStore.DEFAULT_RELAY_URL.trimEnd('/')
         }
 
-    // Explicit protocol selection: only the public ntfy.sh host speaks the ntfy
-    // API; every other base URL (localhost, LAN, self-hosted) uses the Closer
-    // RelayServer /api protocol. Previously this was a fragile substring check.
     private val isNtfy: Boolean
         get() = runCatching { URI(baseUrl).host }.getOrNull()
             ?.equals("ntfy.sh", ignoreCase = true) == true
 
-    /** Separate client for SSE streams: infinite read timeout is correct *only* there. */
     private val sseClient: OkHttpClient by lazy {
         okHttpClient.newBuilder().readTimeout(0, TimeUnit.SECONDS).build()
     }
 
-    /** Opaque topic: derived from the code, never the code itself. */
-    private fun ntfyTopic(code: String): String = RelayCrypto.topicFor(code)
-
-    /** Seal [payload] so public-relay observers only ever see ciphertext. */
-    private fun ntfyEnvelope(code: String, topic: String, payload: JSONObject): JSONObject =
-        JSONObject().put("v", 2).put("d", RelayCrypto.encrypt(payload.toString(), code, topic))
-
-    /** Open an ntfy message body. Plaintext/unversioned messages are rejected. */
-    private fun decodeNtfyPayload(raw: String, code: String, topic: String): JSONObject? {
-        val outer = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-        if (outer.optInt("v", 0) != 2) return null
-        val sealed = outer.optString("d")
-        if (sealed.isEmpty()) return null
-        return RelayCrypto.decrypt(sealed, code, topic)
-            ?.let { runCatching { JSONObject(it) }.getOrNull() }
+    init {
+        if (context != null) {
+            val settings = SettingsStore(context)
+            scope.launch { settings.relayUrl.collect { dynamicBaseUrl = it } }
+            registerNetworkCallback(context.applicationContext)
+        }
+        // Touch lazy outbox once so pendingCount is accurate immediately.
+        outbox.pendingCount
     }
 
-    private fun postNtfy(topic: String, code: String, payload: JSONObject) {
-        val url = "$baseUrl/$topic"
-        val body = ntfyEnvelope(code, topic, payload)
-        val request = Request.Builder()
-            .url(url)
-            .post(body.toString().toRequestBody(TEXT_MEDIA_TYPE))
-            .build()
-        okHttpClient.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IOException("Network error: ${resp.code} on $topic")
+    override fun close() {
+        val cb = networkCallback
+        networkCallback = null
+        val ctx = context
+        if (cb != null && ctx != null) {
+            runCatching {
+                val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                cm?.unregisterNetworkCallback(cb)
             }
+        }
+        scope.cancel()
+    }
+
+    private fun registerNetworkCallback(appContext: Context) {
+        runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val current = networkWakeSignal
+                    if (!current.isCompleted) current.complete(Unit)
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
         }
     }
 
-    /**
-     * Fetch (and decode) messages from the topic's cached history.
-     *
-     * @param since     ntfy cursor: "all" or a unix timestamp in seconds.
-     * @param trackLast remember the newest message timestamp seen, so the next
-     *                  call can resume from there instead of re-reading history.
-     */
+    private fun isDeviceOnline(): Boolean {
+        val appContext = context?.applicationContext ?: return true
+        return runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return@runCatching true
+            val network = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(true)
+    }
+
+    private suspend fun backoffWait(attempt: Int, retryAfterMs: Long? = null) {
+        val baseMs = retryAfterMs ?: run {
+            val exp = (BASE_BACKOFF_MS * (1L shl attempt.coerceAtMost(5))).coerceAtMost(MAX_BACKOFF_MS)
+            exp + Random.nextLong(0L, (exp / 4L).coerceAtLeast(1L))
+        }
+        val waitMs = baseMs.coerceIn(BASE_BACKOFF_MS, MAX_RETRY_AFTER_MS)
+        val signal = CompletableDeferred<Unit>()
+        networkWakeSignal = signal
+        withTimeoutOrNull(waitMs) { signal.await() }
+    }
+
+    // ---- ntfy helpers ----
+
+    private fun ntfyTopic(code: String): String = RelayCrypto.topicFor(code)
+    private fun cursorKey(topic: String): String = "cursor_$topic"
+    private fun stateKey(topic: String): String = "state_$topic"
+    private fun resumeCursor(topic: String): String = lastMessageTimes[topic]?.let { (it - 1).toString() } ?: "all"
+
+    private fun ntfyEnvelope(code: String, topic: String, payload: JSONObject): JSONObject =
+        JSONObject().put("v", 2).put("d", RelayCrypto.encrypt(payload.toString(), code, topic))
+
+    private fun decodeNtfyPayload(raw: String, code: String, topic: String): JSONObject? {
+        val outer = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        if (outer.optInt("v", 0) != 2) return null
+        val sealed = outer.optString("d").takeIf(String::isNotEmpty) ?: return null
+        return RelayCrypto.decrypt(sealed, code, topic)?.let { runCatching { JSONObject(it) }.getOrNull() }
+    }
+
+    private fun postNtfy(topic: String, code: String, payload: JSONObject) {
+        val body = ntfyEnvelope(code, topic, payload)
+        val request = Request.Builder()
+            .url("$baseUrl/$topic")
+            .post(body.toString().toRequestBody(TEXT_MEDIA_TYPE))
+            .build()
+        okHttpClient.newCall(request).execute().use { resp ->
+            if (resp.code == 429) {
+                val retrySec = resp.header("Retry-After")?.toLongOrNull() ?: 15L
+                _linkState = BackendLinkState.RATE_LIMITED
+                throw RelayRateLimitException((retrySec * 1000L).coerceIn(2_000L, MAX_RETRY_AFTER_MS))
+            }
+            if (!resp.isSuccessful) throw IOException("Network error: ${resp.code} on $topic")
+        }
+    }
+
     private fun pollNtfyMessages(
         topic: String,
         code: String,
         since: String = "all",
         trackLast: Boolean = false,
     ): List<JSONObject> {
-        val url = "$baseUrl/$topic/json?poll=1&since=$since"
-        val request = Request.Builder().url(url).get().build()
+        val request = Request.Builder().url("$baseUrl/$topic/json?poll=1&since=$since").get().build()
         val list = mutableListOf<JSONObject>()
         var newest = 0L
         runCatching {
             okHttpClient.newCall(request).execute().use { resp ->
+                if (resp.code == 429) {
+                    _linkState = BackendLinkState.RATE_LIMITED
+                    return emptyList()
+                }
                 if (!resp.isSuccessful) return emptyList()
                 val source = resp.body?.source() ?: return emptyList()
                 while (true) {
                     val line = source.readUtf8Line() ?: break
-                    val ntfyObj = runCatching { JSONObject(line) }.getOrNull() ?: continue
-                    if (ntfyObj.optString("event") == "message") {
-                        val t = ntfyObj.optLong("time", 0L)
+                    val obj = runCatching { JSONObject(line) }.getOrNull() ?: continue
+                    if (obj.optString("event") == "message") {
+                        val t = obj.optLong("time", 0L)
                         if (t > newest) newest = t
-                        decodeNtfyPayload(ntfyObj.optString("message"), code, topic)?.let { list.add(it) }
+                        decodeNtfyPayload(obj.optString("message"), code, topic)?.let(list::add)
                     }
                 }
             }
@@ -149,151 +248,12 @@ class LiveRelayBackend(
         return list
     }
 
-    /**
-     * Cursor semantics are second-granular, so the stored value is kept at
-     * (last seen second - 1): messages published in the same second as the
-     * cursor are re-delivered, which is harmless because state folding is
-     * idempotent — but they are never silently dropped.
-     */
     private fun mergeMessageTime(topic: String, timeSec: Long) {
         lastMessageTimes.merge(topic, timeSec, ::maxOf)
         statePrefs?.edit()?.putLong(cursorKey(topic), timeSec)?.apply()
     }
 
-    private fun cursorKey(topic: String): String = "cursor_$topic"
-    private fun stateKey(topic: String): String = "state_$topic"
-
-    private fun resumeCursor(topic: String): String =
-        lastMessageTimes[topic]?.let { (it - 1).toString() } ?: "all"
-
-    init {
-        if (context != null) {
-            val settings = SettingsStore(context)
-            scope.launch {
-                settings.relayUrl.collect { url ->
-                    dynamicBaseUrl = url
-                }
-            }
-        }
-    }
-
-    /**
-     * Rebuildable couple state for one ntfy topic. ntfy is stateless, so state is
-     * folded from the message history; keeping the fold result across refreshes
-     * lets every subsequent sync fetch only messages since the last one seen.
-     */
-    private class NtfyState(val code: String) {
-        var radius = 200
-        var creator: MemberProfile? = null
-        var joiner: MemberProfile? = null
-
-        fun apply(j: JSONObject) {
-            val u = j.optString("uid")
-            when (j.optString("action")) {
-                "create" -> {
-                    radius = j.optInt("radiusM", radius)
-                    val known = creator
-                    creator = when {
-                        known == null -> MemberProfile(u, j.optString("name"), j.optInt("colorIndex"))
-                        known.uid == u -> known.copy(
-                            name = j.optString("name", known.name),
-                            colorIndex = j.optInt("colorIndex", known.colorIndex),
-                        )
-                        else -> known
-                    }
-                }
-                "join" -> {
-                    if (u.isEmpty() || u == creator?.uid) return
-                    val known = joiner
-                    joiner = when {
-                        known == null -> MemberProfile(u, j.optString("name"), j.optInt("colorIndex"))
-                        known.uid == u -> known.copy(
-                            name = j.optString("name", known.name),
-                            colorIndex = j.optInt("colorIndex", known.colorIndex),
-                        )
-                        // Two-member cap: ignore a third device's join.
-                        else -> known
-                    }
-                }
-                "loc" -> {
-                    val sample = RelayJson.locationSampleFromJson(j)
-                    when (u) {
-                        creator?.uid -> creator = creator?.copy(lastLocation = sample)
-                        joiner?.uid -> joiner = joiner?.copy(lastLocation = sample)
-                    }
-                }
-                "sharing" -> {
-                    val on = j.optBoolean("sharingOn", true)
-                    when (u) {
-                        creator?.uid -> creator = creator?.copy(sharingOn = on)
-                        joiner?.uid -> joiner = joiner?.copy(sharingOn = on)
-                    }
-                }
-                "radius" -> {
-                    radius = j.optInt("radiusM", radius)
-                }
-                "profile" -> {
-                    val name = j.optString("name")
-                    val color = j.optInt("colorIndex")
-                    when (u) {
-                        creator?.uid -> creator = creator?.copy(name = name, colorIndex = color)
-                        joiner?.uid -> joiner = joiner?.copy(name = name, colorIndex = color)
-                    }
-                }
-                "nudge" -> {
-                    val at = j.optLong("nudgeAtMs", j.optLong("ts", 0L))
-                    if (at > 0L) {
-                        when (u) {
-                            creator?.uid -> creator = creator?.copy(
-                                nudgeAtMs = maxOf(creator?.nudgeAtMs ?: 0L, at),
-                            )
-                            joiner?.uid -> joiner = joiner?.copy(
-                                nudgeAtMs = maxOf(joiner?.nudgeAtMs ?: 0L, at),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        fun build(coupleId: String, myUid: String): CoupleState? {
-            val creatorNow = creator ?: return null
-            val me = if (myUid == creatorNow.uid) creatorNow else (joiner ?: return null)
-            val partner = if (myUid == creatorNow.uid) joiner else creatorNow
-            return CoupleState(
-                coupleId = coupleId,
-                code = code,
-                radiusM = radius,
-                me = me,
-                partner = partner
-            )
-        }
-
-        fun toJson(): JSONObject = JSONObject().apply {
-            put("radius", radius)
-            creator?.let { put("creator", RelayJson.memberToJson(it)) }
-            joiner?.let { put("joiner", RelayJson.memberToJson(it)) }
-        }
-
-        companion object {
-            fun fromJson(code: String, j: JSONObject): NtfyState = NtfyState(code).apply {
-                radius = j.optInt("radius", radius)
-                if (j.has("creator") && !j.isNull("creator")) {
-                    creator = RelayJson.memberFromJson(j.getJSONObject("creator"))
-                }
-                if (j.has("joiner") && !j.isNull("joiner")) {
-                    joiner = RelayJson.memberFromJson(j.getJSONObject("joiner"))
-                }
-            }
-        }
-    }
-
-    // topic -> folded state / newest message unix-seconds. Bounded; topics are
-    // restored from disk on cold start and re-folded from full history if evicted.
-    private val ntfyStates = ConcurrentHashMap<String, NtfyState>()
-    private val lastMessageTimes = ConcurrentHashMap<String, Long>()
-
-    private fun stateFor(topic: String, code: String): NtfyState {
+    private fun stateFor(topic: String, code: String): NtfyState = synchronized(stateMapLock) {
         ntfyStates[topic]?.let { return it }
         val restored = statePrefs?.getString(stateKey(topic), null)
             ?.let { raw -> runCatching { NtfyState.fromJson(code, JSONObject(raw)) }.getOrNull() }
@@ -303,9 +263,6 @@ class LiveRelayBackend(
             val cursor = statePrefs?.getLong(cursorKey(topic), 0L) ?: 0L
             if (cursor > 0L) lastMessageTimes[topic] = cursor
         }
-        if (ntfyStates.size > MAX_CACHED_TOPICS) {
-            ntfyStates.keys.firstOrNull { it != topic }?.let { evictTopic(it) }
-        }
         return state
     }
 
@@ -314,16 +271,86 @@ class LiveRelayBackend(
     }
 
     private fun evictTopic(topic: String) {
-        ntfyStates.remove(topic)
+        synchronized(stateMapLock) { ntfyStates.remove(topic) }
         lastMessageTimes.remove(topic)
         statePrefs?.edit()?.remove(stateKey(topic))?.remove(cursorKey(topic))?.apply()
     }
 
+    private fun optimisticApply(topic: String, code: String, body: JSONObject) {
+        val state = stateFor(topic, code)
+        state.apply(body)
+        persistState(topic, state)
+        localUpdateSignals.tryEmit(topic)
+    }
+
+    // ---- Shared HTTP / outbox ----
+
+    private suspend fun postRelay(path: String, body: JSONObject) {
+        val request = Request.Builder()
+            .url("$baseUrl$path")
+            .header("Authorization", authHeader())
+            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        okHttpClient.newCall(request).execute().use { resp ->
+            if (resp.code == 429) {
+                val retrySec = resp.header("Retry-After")?.toLongOrNull() ?: 15L
+                _linkState = BackendLinkState.RATE_LIMITED
+                throw RelayRateLimitException((retrySec * 1000L).coerceIn(2_000L, MAX_RETRY_AFTER_MS))
+            }
+            if (!resp.isSuccessful) throw IOException("Relay error ${resp.code} on $path")
+        }
+    }
+
+    private suspend fun sendWrite(
+        coupleId: String,
+        kind: String,
+        ntfyPayload: JSONObject,
+        relayPath: String,
+        relayPayload: JSONObject,
+        queuedMessage: String,
+    ): Unit = withContext(Dispatchers.IO) {
+        if (isNtfy) {
+            val cleanCode = coupleId.removePrefix("c_")
+            val topic = ntfyTopic(cleanCode)
+            optimisticApply(topic, cleanCode, ntfyPayload)
+            try {
+                postNtfy(topic, cleanCode, ntfyPayload)
+            } catch (e: IOException) {
+                outbox.enqueue(coupleId, kind, ntfyPayload)
+                throw QueuedOfflineException(queuedMessage, e)
+            }
+            return@withContext
+        }
+        try {
+            postRelay(relayPath, relayPayload)
+        } catch (e: IOException) {
+            outbox.enqueue(coupleId, kind, relayPayload)
+            throw e
+        }
+    }
+
+    override suspend fun flushOutbox(coupleId: String, uid: String) = withContext(Dispatchers.IO) {
+        outbox.flush { targetCouple, kind, payload ->
+            when {
+                isNtfy -> {
+                    val code = targetCouple.removePrefix("c_")
+                    postNtfy(ntfyTopic(code), code, payload)
+                }
+                kind == "loc" -> postRelay("/api/couples/$targetCouple/location", payload)
+                kind == "sharing" -> postRelay("/api/couples/$targetCouple/sharing", payload)
+                kind == "radius" -> postRelay("/api/couples/$targetCouple/radius", payload)
+                kind == "profile" -> postRelay("/api/couples/$targetCouple/profile", payload)
+                kind == "nudge" -> postRelay("/api/couples/$targetCouple/nudge", payload)
+            }
+        }
+        Unit
+    }
+
+    // ---- Auth & pairing ----
+
     override suspend fun ensureAuth(): String = authMutex.withLock {
         withContext(Dispatchers.IO) {
-            cachedUid?.let { uid ->
-                if (isNtfy || cachedToken != null) return@withContext uid
-            }
+            cachedUid?.let { uid -> if (isNtfy || cachedToken != null) return@withContext uid }
 
             val uidKey = if (isNtfy) "uid" else "uid@$baseUrl"
             val tokenKey = "token@$baseUrl"
@@ -342,12 +369,8 @@ class LiveRelayBackend(
                 return@withContext generated
             }
 
-            // RelayServer auth: the server issues both the uid and a bearer token.
             val auth = try {
-                val request = Request.Builder()
-                    .url("$baseUrl/api/auth")
-                    .post("{}".toRequestBody(JSON_MEDIA_TYPE))
-                    .build()
+                val request = Request.Builder().url("$baseUrl/api/auth").post("{}".toRequestBody(JSON_MEDIA_TYPE)).build()
                 okHttpClient.newCall(request).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
                     val j = JSONObject(resp.body?.string() ?: "{}")
@@ -355,7 +378,7 @@ class LiveRelayBackend(
                     val t = j.optString("token")
                     if (u.isNotEmpty() && t.isNotEmpty()) u to t else null
                 }
-            } catch (_: Exception) {
+            } catch (_: IOException) {
                 null
             } ?: throw IOException("Relay authentication failed at $baseUrl")
 
@@ -374,7 +397,6 @@ class LiveRelayBackend(
 
     override suspend fun createCouple(me: MemberInit): CoupleState = withContext(Dispatchers.IO) {
         val uid = ensureAuth()
-
         if (isNtfy) {
             val code = CodeGenerator.generate()
             val coupleId = "c_$code"
@@ -387,15 +409,19 @@ class LiveRelayBackend(
                 put("uid", uid)
                 put("name", me.name)
                 put("colorIndex", me.colorIndex)
+                me.avatarId?.takeIf(String::isNotBlank)?.let { put("avatarId", it) }
                 put("createdAt", System.currentTimeMillis())
             }
             postNtfy(topic, code, body)
+            val state = stateFor(topic, code)
+            state.apply(body)
+            persistState(topic, state)
             return@withContext CoupleState(
                 coupleId = coupleId,
                 code = code,
                 radiusM = 200,
-                me = MemberProfile(uid = uid, name = me.name, colorIndex = me.colorIndex),
-                partner = null
+                me = MemberProfile(uid = uid, name = me.name, colorIndex = me.colorIndex, avatarId = me.avatarId),
+                partner = null,
             )
         }
 
@@ -403,18 +429,16 @@ class LiveRelayBackend(
             put("uid", uid)
             put("name", me.name)
             put("colorIndex", me.colorIndex)
+            me.avatarId?.takeIf(String::isNotBlank)?.let { put("avatarId", it) }
         }
         val request = Request.Builder()
             .url("$baseUrl/api/couples")
             .header("Authorization", authHeader())
             .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
-
         okHttpClient.newCall(request).execute().use { resp ->
             val respStr = resp.body?.string() ?: ""
-            if (!resp.isSuccessful) {
-                throw PairingException("Failed to create couple: ${resp.code} $respStr")
-            }
+            if (!resp.isSuccessful) throw PairingException("Failed to create couple: ${resp.code} $respStr")
             RelayJson.coupleStateFromJson(JSONObject(respStr))
         }
     }
@@ -422,7 +446,6 @@ class LiveRelayBackend(
     override suspend fun joinCouple(code: String, me: MemberInit): CoupleState = withContext(Dispatchers.IO) {
         val uid = ensureAuth()
         val cleanCode = code.trim().uppercase()
-
         if (isNtfy) {
             val topic = ntfyTopic(cleanCode)
             var messages = emptyList<JSONObject>()
@@ -433,22 +456,16 @@ class LiveRelayBackend(
             }
             val createMsg = messages.firstOrNull { it.optString("action") == "create" }
                 ?: throw PairingException("No couple found for code $cleanCode")
-
             val createdAt = createMsg.optLong("createdAt", 0L)
             if (createdAt > 0 && System.currentTimeMillis() - createdAt > 24 * 3600 * 1000L) {
                 throw PairingException("This pairing code has expired. Ask your partner to create a new couple.")
             }
 
-            val creatorUid = createMsg.getString("uid")
-            val creatorName = createMsg.getString("name")
-            val creatorColor = createMsg.getInt("colorIndex")
-            val radiusM = createMsg.optInt("radiusM", 200)
-
-            val joinMsgs = messages.filter { it.optString("action") == "join" }
-            val otherJoiner = joinMsgs.firstOrNull { it.optString("uid") != creatorUid && it.optString("uid") != uid }
-            if (otherJoiner != null) {
-                throw PairingException("That couple already has two members")
+            val creatorUid = createMsg.optString("uid")
+            val otherJoiner = messages.firstOrNull {
+                it.optString("action") == "join" && it.optString("uid") != creatorUid && it.optString("uid") != uid
             }
+            if (otherJoiner != null) throw PairingException("That couple already has two members")
 
             val coupleId = "c_$cleanCode"
             val joinBody = JSONObject().apply {
@@ -458,16 +475,26 @@ class LiveRelayBackend(
                 put("uid", uid)
                 put("name", me.name)
                 put("colorIndex", me.colorIndex)
+                me.avatarId?.takeIf(String::isNotBlank)?.let { put("avatarId", it) }
             }
             postNtfy(topic, cleanCode, joinBody)
 
-            val partnerProfile = MemberProfile(uid = creatorUid, name = creatorName, colorIndex = creatorColor)
+            val state = stateFor(topic, cleanCode)
+            messages.forEach(state::apply)
+            state.apply(joinBody)
+            persistState(topic, state)
+
             return@withContext CoupleState(
                 coupleId = coupleId,
                 code = cleanCode,
-                radiusM = radiusM,
-                me = MemberProfile(uid = uid, name = me.name, colorIndex = me.colorIndex),
-                partner = partnerProfile
+                radiusM = createMsg.optInt("radiusM", 200),
+                me = MemberProfile(uid = uid, name = me.name, colorIndex = me.colorIndex, avatarId = me.avatarId),
+                partner = MemberProfile(
+                    uid = creatorUid,
+                    name = createMsg.optString("name"),
+                    colorIndex = createMsg.optInt("colorIndex"),
+                    avatarId = createMsg.optString("avatarId").takeIf(String::isNotBlank),
+                ),
             )
         }
 
@@ -476,13 +503,13 @@ class LiveRelayBackend(
             put("uid", uid)
             put("name", me.name)
             put("colorIndex", me.colorIndex)
+            me.avatarId?.takeIf(String::isNotBlank)?.let { put("avatarId", it) }
         }
         val request = Request.Builder()
             .url("$baseUrl/api/couples/join")
             .header("Authorization", authHeader())
             .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
-
         okHttpClient.newCall(request).execute().use { resp ->
             val respStr = resp.body?.string() ?: ""
             if (!resp.isSuccessful) {
@@ -493,123 +520,121 @@ class LiveRelayBackend(
         }
     }
 
-    @OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
-    override fun observeCouple(coupleId: String, myUid: String): Flow<CoupleState?> = flow {
+    // ---- Shared SSE streaming ----
+
+    override fun observeCouple(coupleId: String, myUid: String): Flow<CoupleState?> =
         if (isNtfy) {
-            val cleanCode = coupleId.removePrefix("c_")
-            val topic = ntfyTopic(cleanCode)
-            val state = stateFor(topic, cleanCode)
+            channelFlow {
+                val cleanCode = coupleId.removePrefix("c_")
+                val topic = ntfyTopic(cleanCode)
+                val state = stateFor(topic, cleanCode)
 
-            // First call on this topic folds the whole cached history; later calls
-            // only fetch messages newer than the newest one already applied.
-            runCatching {
-                pollNtfyMessages(topic, cleanCode, resumeCursor(topic), trackLast = true)
-                    .forEach { state.apply(it) }
-                persistState(topic, state)
-            }
-            state.build(coupleId, myUid)?.let { emit(it) }
-
-            while (currentCoroutineContext().isActive) {
-                var activeCall: okhttp3.Call? = null
-                try {
-                    val sseSince = resumeCursor(topic)
-                    val url = "$baseUrl/$topic/sse?since=$sseSince"
-                    val request = Request.Builder()
-                        .url(url)
-                        .header("Accept", "text/event-stream")
-                        .build()
-                    val call = sseClient.newCall(request)
-                    activeCall = call
-                    var activeResponse: okhttp3.Response? = null
-                    val cancelHandle = currentCoroutineContext().job.invokeOnCompletion(onCancelling = true) {
-                        try { call.cancel() } catch (_: Throwable) {}
-                        try { activeResponse?.close() } catch (_: Throwable) {}
+                val localJob = launch {
+                    localUpdateSignals.collect { changedTopic ->
+                        if (changedTopic == topic) state.build(coupleId, myUid)?.let { send(it) }
                     }
-
-                    try {
-                        call.execute().use { resp ->
-                            activeResponse = resp
-                            if (!resp.isSuccessful) {
-                                delay(1000)
-                                return@use
-                            }
-                            val source = resp.body?.source() ?: return@use
-                            while (currentCoroutineContext().isActive) {
-                                val line = source.readUtf8Line() ?: break
-                                if (line.startsWith("data:")) {
-                                    val jsonStr = line.removePrefix("data:").trim()
-                                    if (jsonStr.isNotEmpty()) {
-                                        val ntfyObj = runCatching { JSONObject(jsonStr) }.getOrNull()
-                                        if (ntfyObj != null && ntfyObj.optString("event") == "message") {
-                                            ntfyObj.optLong("time", 0L).takeIf { it > 0L }?.let { t ->
-                                                mergeMessageTime(topic, t)
-                                            }
-                                            val payloadObj = decodeNtfyPayload(ntfyObj.optString("message"), cleanCode, topic)
-                                            if (payloadObj != null) {
-                                                state.apply(payloadObj)
-                                                persistState(topic, state)
-                                                state.build(coupleId, myUid)?.let { emit(it) }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } finally {
-                        activeResponse = null
-                        cancelHandle.dispose()
-                    }
-                } catch (e: Exception) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    if (!currentCoroutineContext().isActive) break
-                    delay(1000)
-                } finally {
-                    try { activeCall?.cancel() } catch (_: Throwable) {}
                 }
-            }
-            return@flow
+                try {
+                    _linkState = if (isDeviceOnline()) BackendLinkState.CONNECTING else BackendLinkState.OFFLINE
+                    suspendRunCatching {
+                        pollNtfyMessages(topic, cleanCode, resumeCursor(topic), trackLast = true).forEach(state::apply)
+                        persistState(topic, state)
+                    }
+                    state.build(coupleId, myUid)?.let { send(it) }
+                    if (!currentCoroutineContext().isActive) return@channelFlow
+
+                    streamSse(
+                        coupleId = coupleId,
+                        myUid = myUid,
+                        buildRequest = {
+                            Request.Builder()
+                                .url("$baseUrl/$topic/sse?since=${resumeCursor(topic)}")
+                                .header("Accept", "text/event-stream")
+                                .build()
+                        },
+                        onData = { data ->
+                            val ntfyObj = runCatching { JSONObject(data) }.getOrNull() ?: return@streamSse
+                            if (ntfyObj.optString("event") != "message") return@streamSse
+                            ntfyObj.optLong("time", 0L).takeIf { it > 0L }?.let { mergeMessageTime(topic, it) }
+                            val payloadObj = decodeNtfyPayload(ntfyObj.optString("message"), cleanCode, topic) ?: return@streamSse
+                            state.apply(payloadObj)
+                            persistState(topic, state)
+                            state.build(coupleId, myUid)?.let { send(it) }
+                        },
+                    )
+                } finally {
+                    localJob.cancel()
+                }
+            }.flowOn(Dispatchers.IO)
+        } else {
+            flow {
+                _linkState = BackendLinkState.CONNECTING
+                suspendRunCatching { fetchCoupleSnapshot(coupleId, myUid) }.getOrNull()?.let { emit(it) }
+                if (!currentCoroutineContext().isActive) return@flow
+
+                streamSse(
+                    coupleId = coupleId,
+                    myUid = myUid,
+                    buildRequest = {
+                        Request.Builder()
+                            .url("$baseUrl/api/couples/$coupleId/stream?uid=$myUid")
+                            .header("Authorization", authHeader())
+                            .header("Accept", "text/event-stream")
+                            .build()
+                    },
+                    onData = { data ->
+                        emit(RelayJson.coupleStateFromJson(JSONObject(data)))
+                    },
+                )
+            }.flowOn(Dispatchers.IO)
         }
 
-        // Step 1: Initial state fetch via REST snapshot (for RelayServer)
-        runCatching {
-            fetchCoupleSnapshot(coupleId, myUid)
-        }.getOrNull()?.let { emit(it) }
-
-        // Step 2: Continuous SSE streaming loop with reconnection
+    @OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
+    private suspend fun streamSse(
+        coupleId: String,
+        myUid: String,
+        buildRequest: suspend () -> Request,
+        onData: suspend (String) -> Unit,
+    ) {
+        var attempt = 0
         while (currentCoroutineContext().isActive) {
+            if (!isDeviceOnline()) {
+                _linkState = BackendLinkState.OFFLINE
+                backoffWait(attempt++)
+                continue
+            }
             var activeCall: okhttp3.Call? = null
+            var retryAfterMs: Long? = null
             try {
-                val url = "$baseUrl/api/couples/$coupleId/stream?uid=$myUid"
-                val request = Request.Builder()
-                    .url(url)
-                    .header("Authorization", authHeader())
-                    .header("Accept", "text/event-stream")
-                    .build()
-
-                val call = sseClient.newCall(request)
+                val call = sseClient.newCall(buildRequest())
                 activeCall = call
                 var activeResponse: okhttp3.Response? = null
                 val cancelHandle = currentCoroutineContext().job.invokeOnCompletion(onCancelling = true) {
-                    try { call.cancel() } catch (_: Throwable) {}
-                    try { activeResponse?.close() } catch (_: Throwable) {}
+                    runCatching { call.cancel() }
+                    runCatching { activeResponse?.close() }
                 }
-
                 try {
                     call.execute().use { resp ->
                         activeResponse = resp
-                        if (!resp.isSuccessful) {
-                            delay(1000)
+                        if (resp.code == 429) {
+                            val sec = resp.header("Retry-After")?.toLongOrNull() ?: 15L
+                            retryAfterMs = (sec * 1000L).coerceIn(2_000L, MAX_RETRY_AFTER_MS)
+                            _linkState = BackendLinkState.RATE_LIMITED
                             return@use
                         }
+                        if (!resp.isSuccessful) {
+                            _linkState = BackendLinkState.RECONNECTING
+                            return@use
+                        }
+                        attempt = 0
+                        _linkState = BackendLinkState.CONNECTED
+                        scope.launch { suspendRunCatching { flushOutbox(coupleId, myUid) } }
                         val source = resp.body?.source() ?: return@use
                         while (currentCoroutineContext().isActive) {
                             val line = source.readUtf8Line() ?: break
                             if (line.startsWith("data:")) {
-                                val jsonStr = line.removePrefix("data:").trim()
-                                if (jsonStr.isNotEmpty()) {
-                                    val state = RelayJson.coupleStateFromJson(JSONObject(jsonStr))
-                                    emit(state)
-                                }
+                                val data = line.removePrefix("data:").trim()
+                                if (data.isNotEmpty()) onData(data)
                             }
                         }
                     }
@@ -617,15 +642,20 @@ class LiveRelayBackend(
                     activeResponse = null
                     cancelHandle.dispose()
                 }
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
                 if (!currentCoroutineContext().isActive) break
-                delay(1000)
+                if (retryAfterMs == null) _linkState = BackendLinkState.RECONNECTING
+                backoffWait(attempt++, retryAfterMs)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                if (!currentCoroutineContext().isActive) break
+                _linkState = if (isDeviceOnline()) BackendLinkState.RECONNECTING else BackendLinkState.OFFLINE
+                backoffWait(attempt++)
             } finally {
-                try { activeCall?.cancel() } catch (_: Throwable) {}
+                runCatching { activeCall?.cancel() }
             }
         }
-    }.flowOn(Dispatchers.IO)
+    }
 
     private suspend fun fetchCoupleSnapshot(coupleId: String, myUid: String): CoupleState? {
         val request = Request.Builder()
@@ -634,160 +664,126 @@ class LiveRelayBackend(
             .get()
             .build()
         return okHttpClient.newCall(request).execute().use { resp ->
-            if (resp.isSuccessful) {
-                val body = resp.body?.string() ?: return null
-                RelayJson.coupleStateFromJson(JSONObject(body))
-            } else null
+            if (resp.isSuccessful) resp.body?.string()?.let { RelayJson.coupleStateFromJson(JSONObject(it)) } else null
         }
     }
 
-    override suspend fun pushLocation(coupleId: String, uid: String, sample: LocationSample) = withContext(Dispatchers.IO) {
-        if (isNtfy) {
-            val cleanCode = coupleId.removePrefix("c_")
-            val topic = ntfyTopic(cleanCode)
-            val body = RelayJson.locationSampleToJson(sample).apply {
-                put("action", "loc")
-                put("uid", uid)
-            }
-            postNtfy(topic, cleanCode, body)
-            return@withContext
-        }
+    // ---- Writes ----
 
-        val body = RelayJson.locationSampleToJson(sample).apply {
-            put("uid", uid)
-        }
-        val request = Request.Builder()
-            .url("$baseUrl/api/couples/$coupleId/location")
-            .header("Authorization", authHeader())
-            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
+    override suspend fun pushLocation(coupleId: String, uid: String, sample: LocationSample) =
+        sendWrite(
+            coupleId = coupleId,
+            kind = "loc",
+            ntfyPayload = RelayJson.locationSampleToJson(sample).put("action", "loc").put("uid", uid).put("updatedAtMs", sample.timestampMs),
+            relayPath = "/api/couples/$coupleId/location",
+            relayPayload = RelayJson.locationSampleToJson(sample).put("uid", uid),
+            queuedMessage = "Location queued — will sync when online",
+        )
 
-        okHttpClient.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IOException("Push location failed: ${resp.code}")
-            }
-        }
+    override suspend fun setSharing(coupleId: String, uid: String, on: Boolean) {
+        val now = System.currentTimeMillis()
+        sendWrite(
+            coupleId = coupleId,
+            kind = "sharing",
+            ntfyPayload = JSONObject().put("action", "sharing").put("uid", uid).put("sharingOn", on).put("updatedAtMs", now),
+            relayPath = "/api/couples/$coupleId/sharing",
+            relayPayload = JSONObject().put("uid", uid).put("sharingOn", on),
+            queuedMessage = "Saved — will sync when online",
+        )
     }
 
-    override suspend fun setSharing(coupleId: String, uid: String, on: Boolean) = withContext(Dispatchers.IO) {
-        if (isNtfy) {
-            val cleanCode = coupleId.removePrefix("c_")
-            val topic = ntfyTopic(cleanCode)
-            val body = JSONObject().apply {
-                put("action", "sharing")
-                put("uid", uid)
-                put("sharingOn", on)
-            }
-            postNtfy(topic, cleanCode, body)
-            return@withContext
-        }
-
-        val body = JSONObject().apply {
-            put("uid", uid)
-            put("sharingOn", on)
-        }
-        val request = Request.Builder()
-            .url("$baseUrl/api/couples/$coupleId/sharing")
-            .header("Authorization", authHeader())
-            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
-        okHttpClient.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IOException("Set sharing failed: ${resp.code}")
-            }
-        }
-    }
-
-    override suspend fun setRadius(coupleId: String, radiusM: Int) = withContext(Dispatchers.IO) {
-        if (isNtfy) {
-            val cleanCode = coupleId.removePrefix("c_")
-            val topic = ntfyTopic(cleanCode)
-            val body = JSONObject().apply {
+    override suspend fun setRadius(coupleId: String, radiusM: Int) {
+        val now = System.currentTimeMillis()
+        sendWrite(
+            coupleId = coupleId,
+            kind = "radius",
+            ntfyPayload = JSONObject().apply {
                 put("action", "radius")
+                cachedUid?.let { put("uid", it) }
                 put("radiusM", radiusM)
-            }
-            postNtfy(topic, cleanCode, body)
-            return@withContext
-        }
-
-        val body = JSONObject().apply {
-            put("radiusM", radiusM)
-        }
-        val request = Request.Builder()
-            .url("$baseUrl/api/couples/$coupleId/radius")
-            .header("Authorization", authHeader())
-            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
-        okHttpClient.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IOException("Set radius failed: ${resp.code}")
-            }
-        }
+                put("updatedAtMs", now)
+            },
+            relayPath = "/api/couples/$coupleId/radius",
+            relayPayload = JSONObject().put("radiusM", radiusM),
+            queuedMessage = "Radius saved — will sync when online",
+        )
     }
 
-    override suspend fun updateMe(coupleId: String, uid: String, name: String, colorIndex: Int) = withContext(Dispatchers.IO) {
+    override suspend fun updateMe(coupleId: String, uid: String, name: String, colorIndex: Int) =
+        updateMe(coupleId, uid, name, colorIndex, avatarId = null)
+
+    override suspend fun updateMe(coupleId: String, uid: String, name: String, colorIndex: Int, avatarId: String?) {
+        val now = System.currentTimeMillis()
+        val relayPayload = JSONObject()
+            .put("uid", uid)
+            .put("name", name)
+            .put("colorIndex", colorIndex)
+            .put("avatarId", avatarId ?: "")
+        val ntfyPayload = JSONObject(relayPayload.toString())
+            .put("action", "profile")
+            .put("updatedAtMs", now)
+        sendWrite(
+            coupleId = coupleId,
+            kind = "profile",
+            ntfyPayload = ntfyPayload,
+            relayPath = "/api/couples/$coupleId/profile",
+            relayPayload = relayPayload,
+            queuedMessage = "Profile saved — will sync when online",
+        )
+    }
+
+    override suspend fun nudge(coupleId: String, uid: String) = nudge(coupleId, uid, NudgeType.MISS_YOU)
+
+    override suspend fun nudge(coupleId: String, uid: String, type: NudgeType) {
+        val now = System.currentTimeMillis()
+        sendWrite(
+            coupleId = coupleId,
+            kind = "nudge",
+            ntfyPayload = JSONObject()
+                .put("action", "nudge")
+                .put("uid", uid)
+                .put("ts", now)
+                .put("nudgeAtMs", now)
+                .put("nudgeType", type.id),
+            relayPath = "/api/couples/$coupleId/nudge",
+            relayPayload = JSONObject().put("uid", uid).put("nudgeType", type.id),
+            queuedMessage = "Nudge queued — will send when online",
+        )
+    }
+
+    override suspend fun unpair(coupleId: String, uid: String): Unit = withContext(Dispatchers.IO) {
         if (isNtfy) {
             val cleanCode = coupleId.removePrefix("c_")
             val topic = ntfyTopic(cleanCode)
-            val body = JSONObject().apply {
-                put("action", "profile")
-                put("uid", uid)
-                put("name", name)
-                put("colorIndex", colorIndex)
+            suspendRunCatching {
+                postNtfy(
+                    topic,
+                    cleanCode,
+                    JSONObject().put("action", "unpair").put("uid", uid).put("updatedAtMs", System.currentTimeMillis()),
+                )
             }
-            postNtfy(topic, cleanCode, body)
+            evictTopic(topic)
             return@withContext
         }
-
-        val body = JSONObject().apply {
-            put("uid", uid)
-            put("name", name)
-            put("colorIndex", colorIndex)
-        }
-        val request = Request.Builder()
-            .url("$baseUrl/api/couples/$coupleId/profile")
-            .header("Authorization", authHeader())
-            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
-        okHttpClient.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IOException("Update profile failed: ${resp.code}")
-            }
-        }
+        suspendRunCatching { postRelay("/api/couples/$coupleId/unpair", JSONObject().put("uid", uid)) }
+        Unit
     }
 
-    override suspend fun nudge(coupleId: String, uid: String) = withContext(Dispatchers.IO) {
-        if (isNtfy) {
-            val cleanCode = coupleId.removePrefix("c_")
-            val topic = ntfyTopic(cleanCode)
-            val body = JSONObject().apply {
-                put("action", "nudge")
-                put("uid", uid)
-                put("ts", System.currentTimeMillis())
-            }
-            postNtfy(topic, cleanCode, body)
-            return@withContext
-        }
-
-        val body = JSONObject().apply { put("uid", uid) }
-        val request = Request.Builder()
-            .url("$baseUrl/api/couples/$coupleId/nudge")
-            .header("Authorization", authHeader())
-            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
-        okHttpClient.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IOException("Send nudge failed: ${resp.code}")
-            }
-        }
+    override suspend fun deleteUserData(coupleId: String?, uid: String) {
+        if (!coupleId.isNullOrBlank()) unpair(coupleId, uid)
+        outbox.clear()
+        prefs?.edit()?.clear()?.apply()
+        cachedUid = null
+        cachedToken = null
     }
 
     companion object {
+        private const val OUTBOX_KEY = "pending_outbox"
         private const val MAX_CACHED_TOPICS = 8
+        private const val MAX_OUTBOX_ITEMS = 12
+        private const val BASE_BACKOFF_MS = 1_000L
+        private const val MAX_BACKOFF_MS = 30_000L
+        private const val MAX_RETRY_AFTER_MS = 120_000L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val TEXT_MEDIA_TYPE = "text/plain; charset=utf-8".toMediaType()
     }

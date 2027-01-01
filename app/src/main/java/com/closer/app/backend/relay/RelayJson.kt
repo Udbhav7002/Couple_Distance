@@ -4,6 +4,7 @@ import com.closer.app.data.CoupleState
 import com.closer.app.data.GeoPoint
 import com.closer.app.data.LocationSample
 import com.closer.app.data.MemberProfile
+import com.closer.app.data.NudgeType
 import org.json.JSONObject
 
 object RelayJson {
@@ -36,11 +37,14 @@ object RelayJson {
         put("colorIndex", m.colorIndex)
         put("sharingOn", m.sharingOn)
         m.nudgeAtMs?.let { put("nudgeAtMs", it) }
+        m.avatarId?.takeIf(String::isNotBlank)?.let { put("avatarId", it) }
+        m.lastNudgeType?.let { put("nudgeType", it.id) }
         val batt = m.battery
         if (batt != null) {
             put("batteryPct", batt)
             put("battery", batt)
         }
+        m.charging?.let { put("isCharging", it) }
         val loc = m.lastLocation
         if (loc != null) {
             put("lastLocation", locationSampleToJson(loc))
@@ -62,14 +66,21 @@ object RelayJson {
             j.optInt("battery")
         } else lastLocation?.batteryPct
 
+        val isCharging = if (j.has("isCharging") && !j.isNull("isCharging")) {
+            j.optBoolean("isCharging")
+        } else lastLocation?.isCharging
+
         return MemberProfile(
-            uid = j.getString("uid"),
-            name = j.getString("name"),
+            uid = j.optString("uid", ""),
+            name = j.optString("name", ""),
             colorIndex = j.optInt("colorIndex", 0),
             sharingOn = j.optBoolean("sharingOn", true),
             lastLocation = lastLocation,
             batteryPct = batteryPct,
             nudgeAtMs = if (j.has("nudgeAtMs") && !j.isNull("nudgeAtMs")) j.optLong("nudgeAtMs") else null,
+            avatarId = j.optString("avatarId").takeIf(String::isNotBlank),
+            isCharging = isCharging,
+            lastNudgeType = NudgeType.fromId(j.optString("nudgeType").takeIf(String::isNotBlank)),
         )
     }
 
@@ -84,6 +95,7 @@ object RelayJson {
             put("batteryPct", s.batteryPct)
             put("battery", s.batteryPct)
         }
+        s.isCharging?.let { put("isCharging", it) }
     }
 
     fun locationSampleFromJson(j: JSONObject): LocationSample {
@@ -113,11 +125,16 @@ object RelayJson {
             j.optInt("battery")
         } else null
 
+        val isCharging = if (j.has("isCharging") && !j.isNull("isCharging")) {
+            j.optBoolean("isCharging")
+        } else null
+
         return LocationSample(
             point = point,
             accuracyM = accuracy,
             timestampMs = ts,
             batteryPct = batteryPct,
+            isCharging = isCharging,
         )
     }
 }

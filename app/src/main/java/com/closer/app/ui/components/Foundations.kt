@@ -15,13 +15,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,54 +37,58 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.closer.app.ui.theme.CloserColors
+import com.closer.app.data.DeepLinkParser
+import com.closer.app.ui.theme.CloserThemeDefaults
+import com.closer.app.ui.theme.PlusJakarta
 
 /**
- * The "afterglow" canvas: deep ink lit by three soft radial washes of rose,
- * violet and warm ember. Static by design — depth without burning battery.
+ * Dual-theme ambient canvas:
+ * - Afterglow (dark): velvety ink lit by rose, lavender, and warm ember glows.
+ * - Blush (light): creamy blush-ivory lit by pastel strawberry, lavender, and peach clouds.
  */
 @Composable
 fun AmbientGlassBackground(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val c = CloserThemeDefaults.colors
+    val roseAlpha = if (c.isDark) 0.24f else 0.42f
+    val violetAlpha = if (c.isDark) 0.20f else 0.36f
+    val warmAlpha = if (c.isDark) 0.09f else 0.34f
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(CloserColors.Ink)
+            .background(c.ink)
             .drawBehind {
                 val w = size.width
                 val h = size.height
-                // Rose dawn — top-left
                 drawRect(
                     Brush.radialGradient(
                         colorStops = arrayOf(
-                            0f to CloserColors.Rose.copy(alpha = 0.24f),
-                            0.42f to Color(0xFFFF6B5E).copy(alpha = 0.07f),
+                            0f to c.auroraRose.copy(alpha = roseAlpha),
+                            0.44f to c.auroraWarm.copy(alpha = roseAlpha * 0.32f),
                             1f to Color.Transparent,
                         ),
-                        center = Offset(w * 0.02f, h * 0.03f),
-                        radius = w * 1.05f,
+                        center = Offset(w * 0.04f, h * 0.04f),
+                        radius = w * 1.08f,
                     ),
                 )
-                // Violet dusk — top-right
                 drawRect(
                     Brush.radialGradient(
                         colorStops = arrayOf(
-                            0f to Color(0xFF6C63FF).copy(alpha = 0.20f),
-                            0.48f to Color(0xFF6C63FF).copy(alpha = 0.05f),
+                            0f to c.auroraViolet.copy(alpha = violetAlpha),
+                            0.48f to c.auroraViolet.copy(alpha = violetAlpha * 0.28f),
                             1f to Color.Transparent,
                         ),
-                        center = Offset(w * 1.04f, h * 0.17f),
-                        radius = w * 0.95f,
+                        center = Offset(w * 1.02f, h * 0.16f),
+                        radius = w * 0.96f,
                     ),
                 )
-                // Warm ember — bottom bloom
                 drawRect(
                     Brush.radialGradient(
-                        colors = listOf(Color(0xFFFF8A5C).copy(alpha = 0.08f), Color.Transparent),
-                        center = Offset(w * 0.5f, h * 1.04f),
-                        radius = w * 0.95f,
+                        colors = listOf(c.auroraWarm.copy(alpha = warmAlpha), Color.Transparent),
+                        center = Offset(w * 0.5f, h * 1.02f),
+                        radius = w * 0.98f,
                     ),
                 )
             },
@@ -91,25 +96,23 @@ fun AmbientGlassBackground(
     )
 }
 
-/**
- * A translucent glass card with a top-lit hairline border.
- * `accent = true` switches the rim to a warm rose highlight.
- */
+/** Pillowy frosted card supporting both Blush Pastel and Afterglow themes. */
 @Composable
 fun CloserCard(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(26.dp),
+    shape: Shape = RoundedCornerShape(28.dp),
     accent: Boolean = false,
     contentPadding: Dp = 20.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val c = CloserThemeDefaults.colors
     Column(
         modifier = modifier
             .clip(shape)
-            .background(CloserColors.CardBrush)
+            .background(c.cardBrush)
             .border(
                 width = 1.dp,
-                brush = if (accent) CloserColors.RoseStrokeBrush else CloserColors.CardStrokeBrush,
+                brush = if (accent) c.roseStrokeBrush else c.cardStrokeBrush,
                 shape = shape,
             )
             .padding(contentPadding),
@@ -122,11 +125,11 @@ fun CloserCard(
 fun Eyebrow(
     text: String,
     modifier: Modifier = Modifier,
-    color: Color = CloserColors.RoseSoft,
+    color: Color = CloserThemeDefaults.colors.roseSoft,
 ) {
     Text(
         text = text.uppercase(),
-        fontFamily = com.closer.app.ui.theme.PlusJakarta,
+        fontFamily = PlusJakarta,
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 1.8.sp,
@@ -141,6 +144,10 @@ fun CloserMark(
     modifier: Modifier = Modifier,
     size: Dp = 28.dp,
 ) {
+    val c = CloserThemeDefaults.colors
+    val ringStart = if (c.isDark) Color.White else c.textPrimary
+    val ringEnd = if (c.isDark) c.roseSoft.copy(alpha = 0.85f) else c.roseDeep
+    val bridge = if (c.isDark) Color.White.copy(alpha = 0.82f) else c.textPrimary.copy(alpha = 0.72f)
     Canvas(modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
@@ -148,14 +155,14 @@ fun CloserMark(
         val r = w * 0.165f
         val lx = w * 0.235f
         val rx = w * 0.765f
-        val stroke = (w * 0.075f).coerceAtLeast(1.4.dp.toPx())
+        val stroke = (w * 0.078f).coerceAtLeast(1.4.dp.toPx())
         val lensBrush = Brush.linearGradient(
-            colors = listOf(Color.White, Color(0xFFFFE3EA)),
+            colors = listOf(ringStart, ringEnd),
             start = Offset(0f, 0f),
             end = Offset(w, h),
         )
         drawLine(
-            color = Color.White.copy(alpha = 0.82f),
+            color = bridge,
             start = Offset(lx + r * 0.5f, cy),
             end = Offset(rx - r * 0.5f, cy),
             strokeWidth = stroke * 0.8f,
@@ -164,11 +171,11 @@ fun CloserMark(
         drawCircle(brush = lensBrush, radius = r, center = Offset(lx, cy), style = Stroke(stroke))
         drawCircle(brush = lensBrush, radius = r, center = Offset(rx, cy), style = Stroke(stroke))
         drawCircle(
-            color = CloserColors.Rose.copy(alpha = 0.22f),
-            radius = r * 0.95f,
+            color = c.rose.copy(alpha = 0.24f),
+            radius = r * 0.96f,
             center = Offset(w / 2f, cy),
         )
-        drawCircle(color = CloserColors.Rose, radius = r * 0.58f, center = Offset(w / 2f, cy))
+        drawCircle(color = c.rose, radius = r * 0.60f, center = Offset(w / 2f, cy))
     }
 }
 
@@ -182,7 +189,6 @@ fun PulseDot(
 ) {
     val reduced = rememberReducedMotion()
     val active = pulsing && !reduced
-    // Only animate while pulsing; the value is read in the draw phase.
     val level = if (active) {
         rememberInfiniteTransition(label = "pulse-dot").animateFloat(
             initialValue = 0.35f,
@@ -196,35 +202,34 @@ fun PulseDot(
     } else null
     Canvas(modifier.size(size * 2.2f)) {
         val glow = if (active) (level?.value ?: 0.6f) else 0.6f
-        val c = Offset(this.size.width / 2f, this.size.height / 2f)
-        drawCircle(color.copy(alpha = 0.26f * glow), radius = this.size.minDimension * 0.46f, center = c)
-        drawCircle(color, radius = this.size.minDimension * 0.23f, center = c)
+        val center = Offset(this.size.width / 2f, this.size.height / 2f)
+        drawCircle(color.copy(alpha = 0.28f * glow), radius = this.size.minDimension * 0.46f, center = center)
+        drawCircle(color, radius = this.size.minDimension * 0.23f, center = center)
     }
 }
 
-/** Empty-state / status capsule used on the hero stage. */
+/** Status capsule used across headers and the hero stage. */
 @Composable
 fun StatusBadge(
     text: String,
     modifier: Modifier = Modifier,
     dotColor: Color? = null,
     pulsing: Boolean = true,
-    contentColor: Color = CloserColors.TextSecondary,
+    contentColor: Color = CloserThemeDefaults.colors.textSecondary,
 ) {
+    val c = CloserThemeDefaults.colors
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(Color.White.copy(alpha = 0.055f))
-            .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(50))
+            .background(c.chipSurface)
+            .border(1.dp, c.stroke, RoundedCornerShape(50))
             .padding(horizontal = 10.dp, vertical = 5.dp),
         contentAlignment = Alignment.Center,
     ) {
-        androidx.compose.foundation.layout.Row(
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             if (dotColor != null) {
                 PulseDot(color = dotColor, size = 6.dp, pulsing = pulsing)
-                androidx.compose.foundation.layout.Spacer(Modifier.size(1.dp))
+                Spacer(Modifier.size(1.dp))
             }
             Text(
                 text = text,
@@ -237,21 +242,18 @@ fun StatusBadge(
     }
 }
 
-/** Launches the Android share sheet with a warm invite for the partner. */
+/** Launches the Android share sheet with a clean, readable pairing code message. */
 fun shareCoupleInvite(context: Context, code: String) {
-    val cleanCode = code.trim().uppercase()
+    val cleanCode = DeepLinkParser.sanitizeCode(code)
+    val spaced = if (cleanCode.length == 8) "${cleanCode.substring(0, 4)} ${cleanCode.substring(4)}" else cleanCode
     val text = """
-        Join me on Closer so we can see our live distance in real time.
-
-        1. Download the app: https://github.com/Udbhav7002/Couple_Distance/releases/latest
-        2. Open Closer and enter our pairing code: $cleanCode
-
-        Can't wait to see how close we get!
+        Come closer with me on Closer!
+        Pair with me using code: $spaced
     """.trimIndent()
 
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, text)
     }
-    context.startActivity(Intent.createChooser(intent, "Share invite with your partner"))
+    context.startActivity(Intent.createChooser(intent, "Share code with your partner"))
 }

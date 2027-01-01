@@ -46,7 +46,13 @@ object DistanceMath {
         val lat = recent.map { it.point.lat }.sorted()[recent.size / 2]
         val lng = recent.map { it.point.lng }.sorted()[recent.size / 2]
         val acc = recent.minOf { it.accuracyM }
-        return LocationSample(GeoPoint(lat, lng), acc, newest.timestampMs)
+        return LocationSample(
+            point = GeoPoint(lat, lng),
+            accuracyM = acc,
+            timestampMs = newest.timestampMs,
+            batteryPct = newest.batteryPct,
+            isCharging = newest.isCharging,
+        )
     }
 
     /**

@@ -4,11 +4,11 @@ package com.closer.app.location
  * Distance tiers used for gentle in-app micro-celebrations.
  * Rank increases as the two of you get closer.
  */
-enum class DistanceMilestone(val rank: Int, val label: String) {
-    FAR(0, ""),
-    SAME_CITY(1, "Same city"),
-    WITHIN_REACH(2, "Within reach"),
-    SAME_ROOM(3, "Same room");
+enum class DistanceMilestone(val rank: Int, val label: String, val sweetCaption: String) {
+    FAR(0, "", "Counting down every kilometer"),
+    SAME_CITY(1, "Same city", "Under the same sky tonight"),
+    WITHIN_REACH(2, "Within reach", "Just a little walk to their hug"),
+    SAME_ROOM(3, "Same room", "Put your phone down and squeeze them!");
 
     companion object {
         const val SAME_ROOM_M = 15.0

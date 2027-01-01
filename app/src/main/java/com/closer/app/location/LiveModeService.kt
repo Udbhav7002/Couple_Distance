@@ -1,21 +1,21 @@
 package com.closer.app.location
 
-import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.BatteryManager
+import android.os.Build
 import android.os.IBinder
 import android.os.Looper
-import androidx.annotation.RequiresPermission
-import androidx.core.app.ActivityCompat
 import com.closer.app.data.GeoPoint
 import com.closer.app.data.LocationSample
 import com.closer.app.di.Locator
 import com.closer.app.notify.Notifier
+import com.closer.app.notify.ProximityChecker
 import com.closer.app.refresh.Refresher
+import com.closer.app.util.suspendRunCatching
+import com.closer.app.widget.WidgetMapper
+import com.closer.app.widget.WidgetUpdater
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
@@ -24,15 +24,18 @@ import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Live mode: foreground service that keeps your side fresh while you move
- * (pushes on ≥10 m of movement, or a 60 s heartbeat), so your partner's widget
- * and app are always current. While you sit still it drops to balanced-power
- * GPS, so leaving live mode on costs almost nothing.
+ * Adaptive Live mode foreground service owning a single shared backend observer
+ * while active (published to [CoupleHub]).
  */
 class LiveModeService : Service() {
 
@@ -40,34 +43,98 @@ class LiveModeService : Service() {
     private lateinit var client: FusedLocationProviderClient
     private var lastPushedAt = 0L
     private var lastPushed: LocationSample? = null
+    private val recentSamples = ArrayDeque<LocationSample>(4)
+    private var lastNotifiedPartnerName: String = ""
     private var activeCallback: LocationCallback? = null
+    private var observerJob: Job? = null
     private var stationarySince = 0L
     private var usingLowPower = false
 
     override fun onCreate() {
         super.onCreate()
         client = LocationServices.getFusedLocationProviderClient(this)
+        isRunning = true
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        if (!LocationEngine.hasPermission(this)) {
+        if (intent?.action == ACTION_STOP || !LocationEngine.hasPermission(this)) {
             stopSelf()
             return START_NOT_STICKY
         }
         val container = Locator.init(this)
-        startForeground(Notifier.ID_LIVE, container.notifier.live(partnerInitialForNotification()))
+        val initialPartner = partnerNameForNotification()
+        lastNotifiedPartnerName = initialPartner
+        try {
+            startForeground(Notifier.ID_LIVE, container.notifier.live(initialPartner))
+        } catch (_: RuntimeException) {
+            // Android 14+ may deny location FGS if permissions changed mid-transition.
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startTracking()
+        startCoupleObserver()
         return START_STICKY
     }
 
-    private fun partnerInitialForNotification(): String =
-        Locator.container.snapshots.load().partnerInitial.ifBlank { "your partner" }
+    private fun partnerNameForNotification(): String {
+        val snap = Locator.currentOrNull()?.snapshots?.load() ?: return "your partner"
+        return snap.partnerName.trim().takeUnless { it.isEmpty() || it == "?" } ?: "your partner"
+    }
+
+    private fun refreshLiveNotificationIfNeeded(container: com.closer.app.di.AppContainer, rawName: String?) {
+        val resolved = rawName?.trim()?.takeUnless { it.isEmpty() || it == "?" } ?: return
+        if (resolved == lastNotifiedPartnerName) return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.POST_NOTIFICATIONS,
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return
+        lastNotifiedPartnerName = resolved
+        try {
+            androidx.core.app.NotificationManagerCompat.from(this)
+                .notify(Notifier.ID_LIVE, container.notifier.live(resolved))
+        } catch (_: SecurityException) {
+            // Permission revoked mid-session.
+        }
+    }
+
+    private fun startCoupleObserver() {
+        if (observerJob?.isActive == true) return
+        val container = Locator.init(this)
+        observerJob = scope.launch {
+            container.coupleHub.setObserverActive(true)
+            try {
+                while (isActive) {
+                    val pairing = container.settings.snapshotPairing()
+                    if (pairing == null) {
+                        container.coupleHub.clear()
+                        delay(5_000)
+                        continue
+                    }
+                    suspendRunCatching {
+                        container.backend.observeCouple(pairing.coupleId, pairing.uid)
+                            .catch { /* retried below */ }
+                            .collect { state ->
+                                container.coupleHub.publish(state)
+                                if (state != null) {
+                                    refreshLiveNotificationIfNeeded(container, state.partner?.name)
+                                    val snap = WidgetMapper.fromState(state, isLive = true)
+                                    container.snapshots.save(snap)
+                                    WidgetUpdater.renderAll(this@LiveModeService, snap)
+                                    ProximityChecker.check(container, state, snap)
+                                }
+                            }
+                    }
+                    delay(2_000)
+                }
+            } finally {
+                container.coupleHub.setObserverActive(false)
+            }
+        }
+    }
 
     @SuppressLint("MissingPermission")
     private fun startTracking() {
@@ -78,17 +145,9 @@ class LiveModeService : Service() {
         track(Priority.PRIORITY_HIGH_ACCURACY, ACTIVE_INTERVAL_MS, lowPower = false)
     }
 
-    /** (Re)registers the location listener; also the entry point for power-mode switches. */
     @SuppressLint("MissingPermission")
     private fun track(priority: Int, intervalMs: Long, lowPower: Boolean) {
-        // Clean up previous callback to prevent listener leaks across restarts/mode switches
-        activeCallback?.let { previous ->
-            try {
-                client.removeLocationUpdates(previous)
-            } catch (_: SecurityException) {
-                // Ignored
-            }
-        }
+        activeCallback?.let { previous -> runCatching { client.removeLocationUpdates(previous) } }
         usingLowPower = lowPower
 
         val request = LocationRequest.Builder(priority, intervalMs)
@@ -99,25 +158,42 @@ class LiveModeService : Service() {
         val callback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
                 val loc = result.lastLocation ?: return
-                val bm = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-                val batteryPct = runCatching {
-                    val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-                    if (pct != null && pct in 0..100) pct else null
-                }.getOrNull()
-                val sample = LocationSample(
+                val battery = BatteryReader.read(this@LiveModeService)
+                val rawSample = LocationSample(
                     point = GeoPoint(loc.latitude, loc.longitude),
                     accuracyM = loc.accuracy,
                     timestampMs = loc.time,
-                    batteryPct = batteryPct,
+                    batteryPct = battery.percent,
+                    isCharging = battery.isCharging,
                 )
                 val now = System.currentTimeMillis()
-                val moved = lastPushed == null ||
-                    DistanceMath.movedEnough(lastPushed!!, sample, MIN_MOVE_M)
+                // Drop coarse indoor cell/Wi-Fi spikes when we already hold a recent accurate fix.
+                val prev = lastPushed
+                val isCoarseJump = prev != null &&
+                    rawSample.accuracyM > COARSE_SPIKE_M &&
+                    prev.accuracyM <= GOOD_FIX_M &&
+                    (now - lastPushedAt) < GOOD_FIX_TTL_MS
+                if (isCoarseJump) return
+
+                recentSamples.addLast(rawSample)
+                while (recentSamples.size > 3) recentSamples.removeFirst()
+                val sample = DistanceMath.smooth(recentSamples.toList()) ?: rawSample
+                val moved = prev == null || DistanceMath.movedEnough(prev, sample, MIN_MOVE_M)
                 if (moved || now - lastPushedAt > MIN_INTERVAL_MS) {
                     lastPushed = sample
                     lastPushedAt = now
                     stationarySince = if (moved) 0L else (stationarySince.takeIf { it > 0L } ?: now)
-                    scope.launch { Refresher.sync(this@LiveModeService, sample = sample, isLive = true) }
+                    scope.launch {
+                        val c = Locator.init(this@LiveModeService)
+                        val pairing = c.settings.snapshotPairing() ?: return@launch
+                        val sharingOn = c.settings.sharingOn.first()
+                        if (sharingOn) {
+                            suspendRunCatching { c.backend.pushLocation(pairing.coupleId, pairing.uid, sample) }
+                        }
+                        if (observerJob?.isActive != true) {
+                            Refresher.sync(this@LiveModeService, pairing = pairing, sample = null, isLive = true)
+                        }
+                    }
                 }
                 adaptPower(moved)
             }
@@ -130,10 +206,6 @@ class LiveModeService : Service() {
         }
     }
 
-    /**
-     * After a few minutes without movement, drop to balanced-power GPS so live mode
-     * costs almost nothing while you sit still — and snap back the moment you move.
-     */
     private fun adaptPower(moved: Boolean) {
         if (moved && usingLowPower) {
             track(Priority.PRIORITY_HIGH_ACCURACY, ACTIVE_INTERVAL_MS, lowPower = false)
@@ -145,6 +217,10 @@ class LiveModeService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
+        observerJob?.cancel()
+        observerJob = null
+        Locator.currentOrNull()?.coupleHub?.setObserverActive(false)
         activeCallback?.let { runCatching { client.removeLocationUpdates(it) } }
         activeCallback = null
         scope.cancel()
@@ -154,29 +230,32 @@ class LiveModeService : Service() {
     companion object {
         const val ACTION_STOP = "com.closer.app.LIVE_STOP"
 
-        /** Push when you've moved this far since the last push. */
-        private const val MIN_MOVE_M = 10.0
+        @Volatile
+        var isRunning: Boolean = false
+            private set
 
-        /** …or at least this often, so "still here" stays believable. */
-        private const val MIN_INTERVAL_MS = 60_000L
-
-        /** GPS cadence while you're on the move. */
-        private const val ACTIVE_INTERVAL_MS = 15_000L
-
-        /** GPS cadence after you've been still for a while. */
+        private const val MIN_MOVE_M = 5.0
+        private const val MIN_INTERVAL_MS = 30_000L
+        private const val ACTIVE_INTERVAL_MS = 10_000L
         private const val IDLE_INTERVAL_MS = 60_000L
-
-        /** Stillness duration before switching to low-power GPS. */
         private const val STATIONARY_SWITCH_MS = 5 * 60_000L
+        private const val COARSE_SPIKE_M = 50f
+        private const val GOOD_FIX_M = 25f
+        private const val GOOD_FIX_TTL_MS = 2 * 60_000L
 
-        fun start(context: Context) {
-            context.startForegroundService(Intent(context, LiveModeService::class.java))
+        fun start(context: Context): Boolean = try {
+            val intent = Intent(context, LiveModeService::class.java)
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
+            else context.startService(intent)
+            true
+        } catch (_: RuntimeException) {
+            false
         }
 
         fun stop(context: Context) {
-            context.startService(
-                Intent(context, LiveModeService::class.java).setAction(ACTION_STOP)
-            )
+            runCatching {
+                context.startService(Intent(context, LiveModeService::class.java).setAction(ACTION_STOP))
+            }
         }
     }
 }

@@ -20,6 +20,13 @@ class SnapshotStore(context: Context) {
         ?.let { runCatching { fromJson(JSONObject(it)) }.getOrNull() }
         ?: WidgetSnapshot()
 
+    fun saveThemeMode(mode: AppThemeMode) {
+        prefs.edit().putString("theme_mode", mode.name).apply()
+    }
+
+    fun loadThemeMode(): AppThemeMode =
+        AppThemeMode.fromName(prefs.getString("theme_mode", null))
+
     private fun toJson(s: WidgetSnapshot) = JSONObject().apply {
         put("paired", s.paired)
         put("myInitial", s.myInitial)
@@ -37,6 +44,11 @@ class SnapshotStore(context: Context) {
         put("isLive", s.isLive)
         put("partnerName", s.partnerName)
         s.partnerNudgeAtMs?.let { put("partnerNudgeAtMs", it) }
+        s.myAvatarId?.let { put("myAvatarId", it) }
+        s.partnerAvatarId?.let { put("partnerAvatarId", it) }
+        s.partnerBatteryPct?.let { put("partnerBatteryPct", it) }
+        s.partnerIsCharging?.let { put("partnerIsCharging", it) }
+        s.partnerNudgeType?.let { put("partnerNudgeType", it.id) }
     }
 
     private fun fromJson(j: JSONObject) = WidgetSnapshot(
@@ -56,5 +68,10 @@ class SnapshotStore(context: Context) {
         isLive = j.optBoolean("isLive", false),
         partnerName = j.optString("partnerName", ""),
         partnerNudgeAtMs = if (j.has("partnerNudgeAtMs")) j.getLong("partnerNudgeAtMs") else null,
+        myAvatarId = j.optString("myAvatarId").takeIf(String::isNotBlank),
+        partnerAvatarId = j.optString("partnerAvatarId").takeIf(String::isNotBlank),
+        partnerBatteryPct = if (j.has("partnerBatteryPct")) j.optInt("partnerBatteryPct") else null,
+        partnerIsCharging = if (j.has("partnerIsCharging")) j.optBoolean("partnerIsCharging") else null,
+        partnerNudgeType = NudgeType.fromId(j.optString("partnerNudgeType").takeIf(String::isNotBlank)),
     )
 }

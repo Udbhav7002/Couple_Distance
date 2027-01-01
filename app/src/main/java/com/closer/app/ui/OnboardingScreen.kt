@@ -1,14 +1,19 @@
 package com.closer.app.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +35,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -39,47 +46,68 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.closer.app.ui.components.AmbientGlassBackground
+import com.closer.app.ui.components.AvatarBadgePicker
 import com.closer.app.ui.components.CircleIconButton
 import com.closer.app.ui.components.CloserCard
 import com.closer.app.ui.components.CloserTextField
 import com.closer.app.ui.components.ColorSwatchRow
 import com.closer.app.ui.components.GlowButton
 import com.closer.app.ui.components.SpectaclesVisual
-import com.closer.app.ui.theme.CloserColors
+import com.closer.app.ui.theme.CloserThemeDefaults
 import com.closer.app.ui.theme.Palette
+import com.closer.app.ui.theme.PlusJakarta
 
 @Composable
 fun OnboardingScreen(vm: AppViewModel) {
     var step by rememberSaveable { mutableIntStateOf(0) }
-    // Where the profile editor returns to: 1 = permissions, 2 = pairing.
     var profileReturnStep by rememberSaveable { mutableIntStateOf(1) }
+    var hasAutoSkippedProfile by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
     var colorIndex by rememberSaveable { mutableIntStateOf(0) }
+    var avatarId by rememberSaveable { mutableStateOf<String?>(null) }
     var joinCode by rememberSaveable { mutableStateOf("") }
+
     val existingName by vm.myName.collectAsState()
     val existingColor by vm.myColorIndex.collectAsState()
+    val existingAvatar by vm.myAvatarId.collectAsState()
+    val deepLinkCode by vm.pendingDeepLinkCode.collectAsState()
 
-    // Unpaired-but-onboarded (e.g. after unpair or rotation): reuse saved identity.
-    LaunchedEffect(existingName, existingColor) {
+    LaunchedEffect(existingName, existingColor, existingAvatar) {
         if (existingName.isNotEmpty() && name.isEmpty()) {
             name = existingName
             colorIndex = existingColor
+            avatarId = existingAvatar
+        }
+        // Skip the extra profile screen when the user already entered their name (or Google supplied one).
+        if (!hasAutoSkippedProfile && existingName.isNotBlank() && step == 0) {
+            hasAutoSkippedProfile = true
+            profileReturnStep = 1
+            step = 1
         }
     }
 
-    val isEdit = step == 0 && (existingName.isNotEmpty() || profileReturnStep == 2)
+    LaunchedEffect(deepLinkCode) {
+        val code = deepLinkCode
+        if (!code.isNullOrBlank()) {
+            joinCode = code
+        }
+    }
+
+    val isEdit = step == 0 && (hasAutoSkippedProfile || profileReturnStep == 2)
+    val totalSteps = if (hasAutoSkippedProfile) 2 else 3
+    val displayStep = if (hasAutoSkippedProfile) (step - 1).coerceAtLeast(0) else step
     val showBack = step > 0 || isEdit
     val goBack: () -> Unit = {
         vm.clearError()
@@ -95,10 +123,22 @@ fun OnboardingScreen(vm: AppViewModel) {
                 .imePadding(),
         ) {
             OnboardingTopBar(
-                step = step,
+                step = displayStep,
+                totalSteps = totalSteps,
                 editing = isEdit,
                 onBack = if (showBack) goBack else null,
             )
+            AnimatedVisibility(visible = !deepLinkCode.isNullOrBlank() && step < 2) {
+                val code = deepLinkCode.orEmpty()
+                if (code.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        InviteReadyBanner(code = code)
+                    }
+                }
+            }
             AnimatedContent(
                 targetState = step,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -114,9 +154,11 @@ fun OnboardingScreen(vm: AppViewModel) {
                     0 -> ProfileStep(
                         name = name,
                         colorIndex = colorIndex,
-                        isEdit = existingName.isNotEmpty() || profileReturnStep == 2,
+                        avatarId = avatarId,
+                        isEdit = isEdit,
                         onNameChange = { name = it.take(20) },
                         onColorChange = { colorIndex = it },
+                        onAvatarChange = { avatarId = it },
                         onContinue = {
                             name = name.trim()
                             step = profileReturnStep
@@ -124,8 +166,6 @@ fun OnboardingScreen(vm: AppViewModel) {
                     )
                     1 -> PermissionsStep(
                         onContinue = {
-                            // Once permissions are done, coming back to the profile
-                            // editor returns straight to pairing.
                             profileReturnStep = 2
                             step = 2
                         },
@@ -134,11 +174,11 @@ fun OnboardingScreen(vm: AppViewModel) {
                         vm = vm,
                         name = name,
                         colorIndex = colorIndex,
+                        avatarId = avatarId,
                         joinCode = joinCode,
+                        autoJoinTab = !deepLinkCode.isNullOrBlank(),
                         onJoinCodeChange = { joinCode = it },
                         onEditProfile = {
-                            // Editing from the pairing screen must not send the user
-                            // through the permissions walkthrough again.
                             vm.clearError()
                             profileReturnStep = 2
                             step = 0
@@ -153,9 +193,11 @@ fun OnboardingScreen(vm: AppViewModel) {
 @Composable
 private fun OnboardingTopBar(
     step: Int,
+    totalSteps: Int,
     editing: Boolean,
     onBack: (() -> Unit)?,
 ) {
+    val c = CloserThemeDefaults.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -169,7 +211,6 @@ private fun OnboardingTopBar(
                 onClick = onBack,
                 size = 44.dp,
                 iconSize = 19.dp,
-                container = Color(0x99161922),
             )
         } else {
             Spacer(Modifier.size(44.dp))
@@ -180,7 +221,7 @@ private fun OnboardingTopBar(
                 text = "Edit profile",
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = CloserColors.TextPrimary,
+                color = c.textPrimary,
                 modifier = Modifier.weight(1f),
             )
         } else {
@@ -189,11 +230,11 @@ private fun OnboardingTopBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                for (i in 0 until 3) {
+                for (i in 0 until totalSteps) {
                     val brush: Brush = when {
-                        i == step -> Brush.horizontalGradient(listOf(CloserColors.RoseDeep, CloserColors.Coral))
-                        i < step -> Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.55f)))
-                        else -> Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.12f), Color.White.copy(alpha = 0.12f)))
+                        i == step -> Brush.horizontalGradient(listOf(c.roseDeep, c.coral))
+                        i < step -> Brush.horizontalGradient(listOf(c.roseSoft.copy(alpha = 0.65f), c.roseSoft.copy(alpha = 0.65f)))
+                        else -> Brush.horizontalGradient(listOf(c.strokeStrong, c.strokeStrong))
                     }
                     Box(
                         modifier = Modifier
@@ -206,10 +247,10 @@ private fun OnboardingTopBar(
             }
             Spacer(Modifier.width(14.dp))
             Text(
-                text = "${step + 1} of 3",
+                text = "${step + 1} of $totalSteps",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = CloserColors.TextTertiary,
+                color = c.textTertiary,
                 textAlign = TextAlign.End,
                 modifier = Modifier.width(40.dp),
             )
@@ -221,12 +262,16 @@ private fun OnboardingTopBar(
 private fun ProfileStep(
     name: String,
     colorIndex: Int,
+    avatarId: String?,
     isEdit: Boolean,
     onNameChange: (String) -> Unit,
     onColorChange: (Int) -> Unit,
+    onAvatarChange: (String?) -> Unit,
     onContinue: () -> Unit,
 ) {
+    val c = CloserThemeDefaults.colors
     val accent = Palette.accent(colorIndex)
+    var showCustomize by rememberSaveable { mutableStateOf(isEdit) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -241,58 +286,59 @@ private fun ProfileStep(
             partnerInitial = "?",
             myColorIndex = colorIndex,
             partnerColorIndex = 5,
+            myAvatarId = avatarId,
             distanceText = "",
             nearby = false,
             refreshing = false,
             partnerWaiting = true,
             showBead = false,
-            modifier = Modifier.fillMaxWidth().height(126.dp),
+            modifier = Modifier.fillMaxWidth().height(120.dp),
         )
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
 
         if (!isEdit) {
             Text(
-                text = "Closer",
-                fontFamily = com.closer.app.ui.theme.PlusJakarta,
-                fontSize = 40.sp,
+                text = "What's your name?",
+                fontFamily = PlusJakarta,
+                fontSize = 30.sp,
                 fontWeight = FontWeight.ExtraBold,
-                letterSpacing = (-1.2).sp,
-                color = CloserColors.TextPrimary,
+                letterSpacing = (-0.9).sp,
+                color = c.textPrimary,
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Text(
-                text = "The distance between you two, live on your home screen.",
-                fontSize = 15.sp,
-                color = CloserColors.TextSecondary,
+                text = "That's how you'll appear on your partner's screen.",
+                fontSize = 14.sp,
+                color = c.textSecondary,
                 textAlign = TextAlign.Center,
-                lineHeight = 22.sp,
+                lineHeight = 20.sp,
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
         } else {
             Text(
-                text = "Make it yours",
+                text = "Edit your lens",
                 fontSize = 28.sp,
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = (-0.7).sp,
-                color = CloserColors.TextPrimary,
+                color = c.textPrimary,
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(6.dp))
             Text(
                 text = "Update how you appear to your partner.",
                 fontSize = 14.sp,
-                color = CloserColors.TextSecondary,
+                color = c.textSecondary,
                 textAlign = TextAlign.Center,
             )
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(20.dp))
 
         CloserCard(modifier = Modifier.fillMaxWidth(), contentPadding = 18.dp) {
             Text(
                 text = "Your name",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = CloserColors.TextSecondary,
+                color = c.textSecondary,
             )
             Spacer(Modifier.height(8.dp))
             CloserTextField(
@@ -304,42 +350,92 @@ private fun ProfileStep(
                     onDone = { if (name.trim().isNotEmpty()) onContinue() },
                 ),
             )
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(12.dp))
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = LocalIndication.current,
+                    ) { showCustomize = !showCustomize }
+                    .padding(vertical = 8.dp, horizontal = 2.dp),
             ) {
-                Text(
-                    text = "Lens color",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = CloserColors.TextSecondary,
-                    modifier = Modifier.weight(1f),
-                )
                 Box(
                     modifier = Modifier
-                        .size(9.dp)
+                        .size(10.dp)
                         .clip(RoundedCornerShape(50))
                         .background(Brush.linearGradient(listOf(accent.start, accent.end))),
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    text = accent.name,
+                    text = if (showCustomize) "Hide color & badge" else "Customize color & badge (optional)",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = CloserColors.TextPrimary,
+                    color = c.textSecondary,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = if (showCustomize) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = c.textTertiary,
+                    modifier = Modifier.size(18.dp),
                 )
             }
-            Spacer(Modifier.height(12.dp))
-            ColorSwatchRow(
-                selectedIndex = colorIndex,
-                onSelect = onColorChange,
-                maxSwatchSize = 46.dp,
-            )
+
+            AnimatedVisibility(
+                visible = showCustomize,
+                enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+                exit = fadeOut(tween(120)) + shrinkVertically(tween(180)),
+            ) {
+                Column {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Lens color",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.textSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = accent.name,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.textPrimary,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    ColorSwatchRow(
+                        selectedIndex = colorIndex,
+                        onSelect = onColorChange,
+                        maxSwatchSize = 44.dp,
+                    )
+                    Spacer(Modifier.height(16.dp))
+
+                    Text(
+                        text = "Lens badge",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.textSecondary,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    AvatarBadgePicker(
+                        name = name,
+                        colorIndex = colorIndex,
+                        selectedAvatarId = avatarId,
+                        onSelect = onAvatarChange,
+                    )
+                }
+            }
         }
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(22.dp))
 
         GlowButton(
             text = if (isEdit) "Save profile" else "Continue",
@@ -349,20 +445,15 @@ private fun ProfileStep(
         )
 
         if (!isEdit) {
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = null,
-                    tint = CloserColors.TextTertiary,
-                    modifier = Modifier.size(12.dp),
-                )
+                Icon(Icons.Rounded.Lock, contentDescription = null, tint = c.textTertiary, modifier = Modifier.size(12.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = "Private by design — only you two can see it",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
-                    color = CloserColors.TextTertiary,
+                    color = c.textTertiary,
                 )
             }
         }

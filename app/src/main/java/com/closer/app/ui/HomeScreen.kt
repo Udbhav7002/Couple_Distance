@@ -1,8 +1,11 @@
 package com.closer.app.ui
 
 import android.widget.Toast
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +25,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Eco
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
@@ -47,12 +49,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -63,7 +67,9 @@ import androidx.compose.ui.unit.sp
 import com.closer.app.data.CoupleState
 import com.closer.app.data.ShareMode
 import com.closer.app.data.SnapshotStore
+import com.closer.app.location.ConnectionHealth
 import com.closer.app.location.DistanceMath
+import com.closer.app.location.OverallHealth
 import com.closer.app.ui.components.AmbientGlassBackground
 import com.closer.app.ui.components.CircleIconButton
 import com.closer.app.ui.components.CloserCard
@@ -76,24 +82,27 @@ import com.closer.app.ui.components.Reveal
 import com.closer.app.ui.components.SpectaclesVisual
 import com.closer.app.ui.components.StylizedCodeDisplay
 import com.closer.app.ui.components.shareCoupleInvite
-import com.closer.app.ui.theme.CloserColors
+import com.closer.app.ui.theme.CloserThemeDefaults
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(vm: AppViewModel) {
+    val c = CloserThemeDefaults.colors
     val couple by vm.couple.collectAsState()
     val hasPairing by vm.hasPairing.collectAsState()
     val refreshing by vm.refreshing.collectAsState()
     val mode by vm.mode.collectAsState()
+    val widgetPromptDismissed by vm.widgetPromptDismissed.collectAsState()
     val error by vm.lastError.collectAsState()
+    val notice by vm.statusNotice.collectAsState()
+    val health by vm.connectionHealth.collectAsState()
     var showSettings by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val haptic = LocalHapticFeedback.current
 
     LaunchedEffect(error, showSettings) {
-        // Errors raised by the settings sheet are shown inline there; once it
-        // closes (or for any other error), surface them as a Home snackbar.
         val message = error
         if (!showSettings && message != null) {
             snackbarHostState.showSnackbar(message)
@@ -101,56 +110,72 @@ fun HomeScreen(vm: AppViewModel) {
         }
     }
 
+    LaunchedEffect(notice) {
+        val msg = notice
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            vm.clearNotice()
+        }
+    }
+
     AmbientGlassBackground {
         Box(modifier = Modifier.fillMaxSize()) {
+            val state = couple
             val pullState = rememberPullToRefreshState()
-            PullToRefreshBox(
-                isRefreshing = refreshing,
-                onRefresh = { vm.refresh() },
-                state = pullState,
-                modifier = Modifier.fillMaxSize(),
-                indicator = {
-                    PullToRefreshDefaults.Indicator(
-                        state = pullState,
-                        isRefreshing = refreshing,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .statusBarsPadding()
-                            .padding(top = 8.dp),
-                        containerColor = CloserColors.SurfaceRaised,
-                        color = CloserColors.RoseSoft,
-                    )
-                },
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .statusBarsPadding(),
+                HomeHeader(
+                    health = health,
+                    onDiagnostics = {
+                        vm.refreshDiagnostics()
+                        showDiagnostics = true
+                    },
+                    onSettings = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        showSettings = true
+                    },
+                )
+                PullToRefreshBox(
+                    isRefreshing = refreshing,
+                    onRefresh = { vm.refresh() },
+                    state = pullState,
+                    modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(),
+                    indicator = {
+                        PullToRefreshDefaults.Indicator(
+                            state = pullState,
+                            isRefreshing = refreshing,
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp),
+                            containerColor = c.surfaceRaised,
+                            color = c.roseSoft,
+                        )
+                    },
                 ) {
-                    val state = couple
-                    HomeHeader(
-                        paired = hasPairing == true && state?.partner != null,
-                        mode = mode,
-                        onSettings = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            showSettings = true
-                        },
-                    )
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
                             .padding(horizontal = 20.dp),
                     ) {
                         when {
                             hasPairing == false -> NotPairedContent(vm)
                             state == null -> ConnectingContent(vm, refreshing)
                             state.partner == null -> WaitingContent(vm, state)
-                            else -> PairedContent(vm, state, state.partner, refreshing, mode)
+                            else -> PairedContent(
+                                vm = vm,
+                                state = state,
+                                partner = state.partner,
+                                refreshing = refreshing,
+                                mode = mode,
+                                widgetPromptDismissed = widgetPromptDismissed,
+                            )
                         }
                         Spacer(Modifier.height(26.dp))
                         TrustFooter()
-                        Spacer(Modifier.navigationBarsPadding().height(24.dp))
+                        Spacer(Modifier.height(24.dp))
                     }
                 }
             }
@@ -167,26 +192,39 @@ fun HomeScreen(vm: AppViewModel) {
     }
 
     if (showSettings) {
-        SettingsSheet(vm) { showSettings = false }
+        SettingsSheet(
+            vm = vm,
+            onOpenDiagnostics = {
+                showSettings = false
+                vm.refreshDiagnostics()
+                showDiagnostics = true
+            },
+            onDismiss = { showSettings = false },
+        )
+    }
+
+    if (showDiagnostics) {
+        DiagnosticsSheet(vm = vm, onDismiss = { showDiagnostics = false })
     }
 }
 
 @Composable
 private fun CloserSnackbar(message: String) {
+    val c = CloserThemeDefaults.colors
     val shape = RoundedCornerShape(18.dp)
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(Color(0xF21B1F2A))
-            .border(1.dp, CloserColors.StrokeStrong, shape)
+            .background(c.snackbarBg)
+            .border(1.dp, c.strokeStrong, shape)
             .padding(horizontal = 18.dp, vertical = 14.dp),
     ) {
         Text(
             text = message,
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
-            color = CloserColors.TextPrimary,
+            color = Color.White,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
     }
@@ -194,10 +232,11 @@ private fun CloserSnackbar(message: String) {
 
 @Composable
 private fun HomeHeader(
-    paired: Boolean,
-    mode: ShareMode,
+    health: ConnectionHealth,
+    onDiagnostics: () -> Unit,
     onSettings: () -> Unit,
 ) {
+    val c = CloserThemeDefaults.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -211,13 +250,11 @@ private fun HomeHeader(
             fontSize = 24.sp,
             fontWeight = FontWeight.ExtraBold,
             letterSpacing = (-0.7).sp,
-            color = CloserColors.TextPrimary,
+            color = c.textPrimary,
         )
         Spacer(Modifier.weight(1f))
-        if (paired) {
-            ModeChip(mode = mode)
-            Spacer(Modifier.width(10.dp))
-        }
+        HealthPill(health = health, onClick = onDiagnostics)
+        Spacer(Modifier.width(10.dp))
         CircleIconButton(
             icon = Icons.Rounded.Settings,
             contentDescription = "Open settings",
@@ -227,64 +264,60 @@ private fun HomeHeader(
 }
 
 @Composable
-private fun ModeChip(mode: ShareMode) {
+private fun HealthPill(health: ConnectionHealth, onClick: () -> Unit) {
+    val c = CloserThemeDefaults.colors
+    val interaction = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(50)
+    val (label, dotColor, pulsing) = when (health.overall) {
+        OverallHealth.GOOD -> Triple("Connected", c.mint, true)
+        OverallHealth.SYNCING -> Triple("Syncing", c.amber, true)
+        OverallHealth.OFFLINE -> Triple("Offline", c.danger, false)
+        OverallHealth.ACTION_NEEDED -> Triple("Setup", c.amber, false)
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .clip(shape)
-            .background(Color(0xCC161922))
-            .border(1.dp, CloserColors.Stroke, shape)
-            .height(36.dp)
-            .padding(start = 8.dp, end = 12.dp),
-    ) {
-        if (mode == ShareMode.LIVE) {
-            PulseDot(color = CloserColors.Mint, size = 6.dp)
-            Spacer(Modifier.width(1.dp))
-        } else {
-            Icon(
-                imageVector = Icons.Rounded.Eco,
-                contentDescription = null,
-                tint = CloserColors.MintSoft,
-                modifier = Modifier.size(14.dp),
+            .background(c.chipSurface)
+            .border(1.dp, c.stroke, shape)
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClickLabel = "Open connection diagnostics",
+                onClick = onClick,
             )
-            Spacer(Modifier.width(6.dp))
-        }
-        Text(
-            text = if (mode == ShareMode.LIVE) "Live" else "Eco",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = CloserColors.TextPrimary,
-            maxLines = 1,
-        )
+            .height(36.dp)
+            .padding(start = 6.dp, end = 12.dp),
+    ) {
+        PulseDot(color = dotColor, size = 6.dp, pulsing = pulsing)
+        Spacer(Modifier.width(1.dp))
+        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary, maxLines = 1)
     }
 }
 
 @Composable
 internal fun TrustFooter() {
+    val c = CloserThemeDefaults.colors
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = Icons.Rounded.Lock,
-            contentDescription = null,
-            tint = CloserColors.TextTertiary,
-            modifier = Modifier.size(12.dp),
-        )
+        Icon(Icons.Rounded.Lock, contentDescription = null, tint = c.textTertiary, modifier = Modifier.size(12.dp))
         Spacer(Modifier.width(6.dp))
         Text(
-            text = "Sealed end-to-end · No location history",
+            text = "Private to you two · No location history",
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
-            color = CloserColors.TextTertiary,
+            color = c.textTertiary,
         )
     }
 }
 
 @Composable
 private fun WaitingContent(vm: AppViewModel, state: CoupleState) {
+    val c = CloserThemeDefaults.colors
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -304,6 +337,7 @@ private fun WaitingContent(vm: AppViewModel, state: CoupleState) {
                     partnerInitial = "?",
                     myColorIndex = state.me.colorIndex,
                     partnerColorIndex = 5,
+                    myAvatarId = state.me.avatarId,
                     distanceText = "",
                     nearby = false,
                     refreshing = false,
@@ -319,15 +353,15 @@ private fun WaitingContent(vm: AppViewModel, state: CoupleState) {
                     fontSize = 26.sp,
                     fontWeight = FontWeight.ExtraBold,
                     letterSpacing = (-0.6).sp,
-                    color = CloserColors.TextPrimary,
+                    color = c.textPrimary,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Share your private code or invite link. The moment they join, your live distance appears right here.",
+                    text = "Send your pairing code. The moment they enter it, your live distance lights up here.",
                     fontSize = 14.sp,
-                    color = CloserColors.TextSecondary,
+                    color = c.textSecondary,
                     textAlign = TextAlign.Center,
                     lineHeight = 21.sp,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -337,31 +371,19 @@ private fun WaitingContent(vm: AppViewModel, state: CoupleState) {
 
         Reveal(delayMillis = 80) {
             CloserCard(modifier = Modifier.fillMaxWidth(), contentPadding = 20.dp) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
+                Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     Eyebrow("Your pairing code")
                     Spacer(Modifier.height(14.dp))
                     StylizedCodeDisplay(code = state.code)
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Schedule,
-                            contentDescription = null,
-                            tint = CloserColors.TextTertiary,
-                            modifier = Modifier.size(13.dp),
-                        )
+                        Icon(Icons.Rounded.Schedule, contentDescription = null, tint = c.textTertiary, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = "Code expires 24 hours after creation",
-                            fontSize = 12.sp,
-                            color = CloserColors.TextTertiary,
-                        )
+                        Text("Code stays open for 24 hours", fontSize = 12.sp, color = c.textTertiary)
                     }
                     Spacer(Modifier.height(20.dp))
                     GlowButton(
-                        text = "Share invite link",
+                        text = "Share code",
                         onClick = { shareCoupleInvite(context, state.code) },
                         icon = Icons.Rounded.Share,
                     )
@@ -375,7 +397,7 @@ private fun WaitingContent(vm: AppViewModel, state: CoupleState) {
                             Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show()
                         },
                         icon = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                        tint = if (copied) CloserColors.MintSoft else CloserColors.TextPrimary,
+                        tint = if (copied) c.mintSoft else c.textPrimary,
                     )
                 }
             }
@@ -385,6 +407,7 @@ private fun WaitingContent(vm: AppViewModel, state: CoupleState) {
 
 @Composable
 private fun NotPairedContent(vm: AppViewModel) {
+    val c = CloserThemeDefaults.colors
     Reveal(delayMillis = 0) {
         CloserCard(modifier = Modifier.fillMaxWidth(), accent = true, contentPadding = 18.dp) {
             SpectaclesVisual(
@@ -405,7 +428,7 @@ private fun NotPairedContent(vm: AppViewModel) {
                 fontSize = 26.sp,
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = (-0.6).sp,
-                color = CloserColors.TextPrimary,
+                color = c.textPrimary,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -413,7 +436,7 @@ private fun NotPairedContent(vm: AppViewModel) {
             Text(
                 text = "This device isn't paired with anyone right now. Pair again to get back to your person.",
                 fontSize = 14.sp,
-                color = CloserColors.TextSecondary,
+                color = c.textSecondary,
                 textAlign = TextAlign.Center,
                 lineHeight = 21.sp,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -430,6 +453,7 @@ private fun NotPairedContent(vm: AppViewModel) {
 
 @Composable
 private fun ConnectingContent(vm: AppViewModel, refreshing: Boolean) {
+    val c = CloserThemeDefaults.colors
     val context = LocalContext.current
     val cached = remember { SnapshotStore(context).load() }
     val myInitial = if (cached.paired) cached.myInitial else "…"
@@ -443,6 +467,8 @@ private fun ConnectingContent(vm: AppViewModel, refreshing: Boolean) {
                 partnerInitial = partnerInitial,
                 myColorIndex = cached.myColorIndex,
                 partnerColorIndex = cached.partnerColorIndex,
+                myAvatarId = cached.myAvatarId,
+                partnerAvatarId = cached.partnerAvatarId,
                 distanceText = distanceM?.let { DistanceMath.formatDistance(it) } ?: "connecting",
                 nearby = cached.nearby,
                 refreshing = true,
@@ -459,15 +485,15 @@ private fun ConnectingContent(vm: AppViewModel, refreshing: Boolean) {
                 fontSize = 24.sp,
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = (-0.5).sp,
-                color = CloserColors.TextPrimary,
+                color = c.textPrimary,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Fetching the latest distance. Cached coordinates are kept if you're offline.",
+                text = "Fetching the latest distance. Cached coordinates stay ready if you're offline.",
                 fontSize = 13.sp,
-                color = CloserColors.TextSecondary,
+                color = c.textSecondary,
                 textAlign = TextAlign.Center,
                 lineHeight = 19.sp,
                 modifier = Modifier.fillMaxWidth(),

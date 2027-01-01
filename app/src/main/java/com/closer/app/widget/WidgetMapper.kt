@@ -35,6 +35,11 @@ object WidgetMapper {
             isLive = isLive,
             partnerName = partner?.name ?: "",
             partnerNudgeAtMs = partner?.nudgeAtMs,
+            myAvatarId = me.avatarId,
+            partnerAvatarId = partner?.avatarId,
+            partnerBatteryPct = partner?.battery,
+            partnerIsCharging = partner?.charging,
+            partnerNudgeType = partner?.lastNudgeType,
         )
     }
 }

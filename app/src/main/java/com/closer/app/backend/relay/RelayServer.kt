@@ -4,6 +4,7 @@ import com.closer.app.data.CoupleState
 import com.closer.app.data.GeoPoint
 import com.closer.app.data.LocationSample
 import com.closer.app.data.MemberProfile
+import com.closer.app.data.NudgeType
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -64,7 +65,10 @@ class RelayServer(
         var sharingOn: Boolean = true,
         var lastLocation: LocationSample? = null,
         var batteryPct: Int? = null,
+        var isCharging: Boolean? = null,
         var nudgeAtMs: Long? = null,
+        var avatarId: String? = null,
+        var lastNudgeType: NudgeType? = null,
     )
 
     data class ServerCouple(
@@ -244,6 +248,7 @@ class RelayServer(
                     }
                     val name = bodyJson.optString("name", "User")
                     val colorIndex = bodyJson.optInt("colorIndex", 0)
+                    val avatarId = bodyJson.optString("avatarId").takeIf(String::isNotBlank)
 
                     val coupleId = "cpl-" + UUID.randomUUID().toString().take(12)
                     var code = CodeGenerator.generate().trim().uppercase()
@@ -251,7 +256,7 @@ class RelayServer(
                         code = CodeGenerator.generate().trim().uppercase()
                     }
 
-                    val member = ServerMember(uid = uid, name = name, colorIndex = colorIndex)
+                    val member = ServerMember(uid = uid, name = name, colorIndex = colorIndex, avatarId = avatarId)
                     val couple = ServerCouple(
                         coupleId = coupleId,
                         code = code,
@@ -286,6 +291,7 @@ class RelayServer(
                     }
                     val name = bodyJson.optString("name", "Partner")
                     val colorIndex = bodyJson.optInt("colorIndex", 5)
+                    val avatarId = bodyJson.optString("avatarId").takeIf(String::isNotBlank)
 
                     val coupleId = coupleIdByCode[code]
                     if (coupleId == null) {
@@ -314,8 +320,9 @@ class RelayServer(
                         if (existing != null) {
                             existing.name = name
                             existing.colorIndex = colorIndex
+                            if (avatarId != null || bodyJson.has("avatarId")) existing.avatarId = avatarId
                         } else {
-                            couple.members[uid] = ServerMember(uid = uid, name = name, colorIndex = colorIndex)
+                            couple.members[uid] = ServerMember(uid = uid, name = name, colorIndex = colorIndex, avatarId = avatarId)
                         }
                     }
 
@@ -441,6 +448,11 @@ class RelayServer(
                             } else if (bodyJson.has("battery")) {
                                 member.batteryPct = bodyJson.optInt("battery")
                             }
+                            if (sample.isCharging != null) {
+                                member.isCharging = sample.isCharging
+                            } else if (bodyJson.has("isCharging")) {
+                                member.isCharging = bodyJson.optBoolean("isCharging")
+                            }
                         }
                     }
                     broadcastUpdate(couple)
@@ -536,11 +548,14 @@ class RelayServer(
                     }
                     val name = bodyJson.optString("name", "User")
                     val colorIndex = bodyJson.optInt("colorIndex", 0)
+                    val hasAvatar = bodyJson.has("avatarId")
+                    val avatarId = bodyJson.optString("avatarId").takeIf(String::isNotBlank)
 
                     synchronized(couple) {
                         couple.members[uid]?.let {
                             it.name = name
                             it.colorIndex = colorIndex
+                            if (hasAvatar) it.avatarId = avatarId
                         }
                     }
                     broadcastUpdate(couple)
@@ -564,9 +579,40 @@ class RelayServer(
                         sendResponse(output, 403, "Forbidden", body = """{"error":"Not a member of this couple"}""")
                         return
                     }
+                    val bodyJson = runCatching {
+                        if (bodyString.isNotBlank()) JSONObject(bodyString) else JSONObject()
+                    }.getOrDefault(JSONObject())
+                    val nudgeType = NudgeType.fromId(bodyJson.optString("nudgeType").takeIf(String::isNotBlank))
                     val now = System.currentTimeMillis()
                     synchronized(couple) {
-                        couple.members[uid]?.nudgeAtMs = now
+                        couple.members[uid]?.let {
+                            it.nudgeAtMs = now
+                            if (nudgeType != null) it.lastNudgeType = nudgeType
+                        }
+                    }
+                    broadcastUpdate(couple)
+                    sendResponse(output, 200, "OK", body = """{"status":"ok"}""")
+                }
+
+                // Unpair / leave couple
+                path.matches(Regex("""^/api/couples/[^/]+/unpair$""")) && method == "POST" -> {
+                    val uid = authUid
+                    if (uid == null) {
+                        sendResponse(output, 401, "Unauthorized", body = """{"error":"Unauthorized"}""")
+                        return
+                    }
+                    val coupleId = path.substringAfter("/api/couples/").substringBefore("/unpair")
+                    val couple = couplesById[coupleId]
+                    if (couple == null) {
+                        sendResponse(output, 404, "Not Found", body = """{"error":"Couple not found"}""")
+                        return
+                    }
+                    if (!couple.members.containsKey(uid)) {
+                        sendResponse(output, 403, "Forbidden", body = """{"error":"Not a member of this couple"}""")
+                        return
+                    }
+                    synchronized(couple) {
+                        couple.members.remove(uid)
                     }
                     broadcastUpdate(couple)
                     sendResponse(output, 200, "OK", body = """{"status":"ok"}""")
@@ -634,11 +680,15 @@ class RelayServer(
         put("colorIndex", m.colorIndex)
         put("sharingOn", m.sharingOn)
         m.nudgeAtMs?.let { put("nudgeAtMs", it) }
+        m.avatarId?.takeIf(String::isNotBlank)?.let { put("avatarId", it) }
+        m.lastNudgeType?.let { put("nudgeType", it.id) }
         val batt = m.batteryPct ?: m.lastLocation?.batteryPct
         if (batt != null) {
             put("batteryPct", batt)
             put("battery", batt)
         }
+        val chg = m.isCharging ?: m.lastLocation?.isCharging
+        if (chg != null) put("isCharging", chg)
         val loc = m.lastLocation
         if (loc != null) {
             put("lastLocation", RelayJson.locationSampleToJson(loc))

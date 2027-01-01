@@ -1,5 +1,81 @@
 package com.closer.app.data
 
+/** Cute quick-reaction nudges sent over the private couple channel. */
+enum class NudgeType(
+    val id: String,
+    val label: String,
+    val shortVerb: String,
+    val notifAction: String,
+    val hapticPatternMs: LongArray,
+) {
+    MISS_YOU(
+        id = "miss_you",
+        label = "Miss you",
+        shortVerb = "misses you",
+        notifAction = "is missing you right now",
+        hapticPatternMs = longArrayOf(0, 55, 80, 55),
+    ),
+    HUG(
+        id = "hug",
+        label = "Hug",
+        shortVerb = "sent a hug",
+        notifAction = "wrapped you in a warm hug",
+        hapticPatternMs = longArrayOf(0, 140, 60, 140),
+    ),
+    KISS(
+        id = "kiss",
+        label = "Kiss",
+        shortVerb = "sent a kiss",
+        notifAction = "blew you a sweet kiss",
+        hapticPatternMs = longArrayOf(0, 35, 55, 70),
+    ),
+    ON_MY_WAY(
+        id = "on_my_way",
+        label = "On my way",
+        shortVerb = "is on the way",
+        notifAction = "is heading your way!",
+        hapticPatternMs = longArrayOf(0, 45, 45, 45, 45, 90),
+    ),
+    HEARTBEAT(
+        id = "heartbeat",
+        label = "Heartbeat",
+        shortVerb = "sent a heartbeat",
+        notifAction = "sent their heartbeat to yours",
+        hapticPatternMs = longArrayOf(0, 65, 95, 110, 260, 65, 95, 110),
+    );
+
+    fun notifTitle(partnerName: String): String {
+        val who = partnerName.ifBlank { "Your person" }
+        return "$who $notifAction"
+    }
+
+    val notifBody: String
+        get() = when (this) {
+            MISS_YOU -> "Tap to see how close you are."
+            HUG -> "Sending a cozy squeeze across the miles."
+            KISS -> "Tap to send one right back."
+            ON_MY_WAY -> "Watch the distance shrink live."
+            HEARTBEAT -> "Ba-dum, ba-dum — thinking of you."
+        }
+
+    companion object {
+        fun fromId(raw: String?): NudgeType? =
+            raw?.let { key -> entries.firstOrNull { it.id.equals(key, ignoreCase = true) } }
+    }
+}
+
+/** App & widget visual theme preference. */
+enum class AppThemeMode(val label: String) {
+    SYSTEM("System"),
+    BLUSH_LIGHT("Blush"),
+    AFTERGLOW_DARK("Afterglow");
+
+    companion object {
+        fun fromName(raw: String?): AppThemeMode =
+            entries.firstOrNull { it.name == raw } ?: SYSTEM
+    }
+}
+
 /** A rounded GPS point. */
 data class GeoPoint(val lat: Double, val lng: Double)
 
@@ -8,6 +84,7 @@ data class LocationSample(
     val accuracyM: Float,
     val timestampMs: Long,
     val batteryPct: Int? = null,
+    val isCharging: Boolean? = null,
 ) {
     val battery: Int? get() = batteryPct
 }
@@ -21,8 +98,15 @@ data class MemberProfile(
     val batteryPct: Int? = null,
     /** Millisecond timestamp of the last nudge this member sent, if any. */
     val nudgeAtMs: Long? = null,
+    /** Optional cute badge id drawn inside the lens instead of the initial. */
+    val avatarId: String? = null,
+    /** Whether the member's phone was charging at the last update. */
+    val isCharging: Boolean? = null,
+    /** Kind of the most recent nudge sent by this member. */
+    val lastNudgeType: NudgeType? = null,
 ) {
     val battery: Int? get() = batteryPct ?: lastLocation?.batteryPct
+    val charging: Boolean? get() = isCharging ?: lastLocation?.isCharging
     val initial: String
         get() = name.firstInitial()
 }
@@ -86,6 +170,11 @@ data class WidgetSnapshot(
     val isLive: Boolean = false,
     val partnerName: String = "",
     val partnerNudgeAtMs: Long? = null,
+    val myAvatarId: String? = null,
+    val partnerAvatarId: String? = null,
+    val partnerBatteryPct: Int? = null,
+    val partnerIsCharging: Boolean? = null,
+    val partnerNudgeType: NudgeType? = null,
 ) {
     fun resolveStatus(nowMs: Long = System.currentTimeMillis()): String =
         ConnectionStatus.resolve(this, nowMs).label

@@ -304,21 +304,21 @@ class DualClientIntegrationTest {
             LocationSample(GeoPoint(37.774935, -122.419400), 2.5f, 5050L, batteryPct = 75),
         )
 
-        // Client B observes Dev's incoming updates live
+        // Client B observes Dev's incoming updates live (takeWhile exits the infinite SSE flow cleanly).
         val bCollector = async(Dispatchers.IO) {
             val received = mutableListOf<LocationSample>()
             val receivedBatteries = mutableListOf<Int>()
-            withTimeout(10_000) {
+            withTimeout(5_000) {
                 clientB.observeCouple(created.coupleId, nandhiniUid)
                     .filterNotNull()
-                    .collect { state ->
+                    .first { state ->
                         state.partner?.lastLocation?.let { loc ->
                             if (received.isEmpty() || received.last().timestampMs != loc.timestampMs) {
                                 received.add(loc)
                                 state.partner?.battery?.let { receivedBatteries.add(it) }
                             }
                         }
-                        if (received.size >= devSamples.size) return@collect
+                        received.size >= devSamples.size
                     }
             }
             received to receivedBatteries
@@ -328,17 +328,17 @@ class DualClientIntegrationTest {
         val aCollector = async(Dispatchers.IO) {
             val received = mutableListOf<LocationSample>()
             val receivedBatteries = mutableListOf<Int>()
-            withTimeout(10_000) {
+            withTimeout(5_000) {
                 clientA.observeCouple(created.coupleId, devUid)
                     .filterNotNull()
-                    .collect { state ->
+                    .first { state ->
                         state.partner?.lastLocation?.let { loc ->
                             if (received.isEmpty() || received.last().timestampMs != loc.timestampMs) {
                                 received.add(loc)
                                 state.partner?.battery?.let { receivedBatteries.add(it) }
                             }
                         }
-                        if (received.size >= nandhiniSamples.size) return@collect
+                        received.size >= nandhiniSamples.size
                     }
             }
             received to receivedBatteries

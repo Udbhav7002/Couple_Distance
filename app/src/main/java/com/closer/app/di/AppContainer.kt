@@ -1,9 +1,11 @@
 package com.closer.app.di
 
 import android.content.Context
+import com.closer.app.backend.AuthManager
 import com.closer.app.backend.Backend
 import com.closer.app.backend.FirebaseBackend
 import com.closer.app.backend.relay.LiveRelayBackend
+import com.closer.app.data.CoupleHub
 import com.closer.app.data.SettingsStore
 import com.closer.app.data.SnapshotStore
 import com.closer.app.location.LocationEngine
@@ -24,6 +26,8 @@ class AppContainer(
     val snapshots = SnapshotStore(appContext)
     val locationEngine = LocationEngine(appContext)
     val notifier = Notifier(appContext)
+    val authManager = AuthManager(appContext)
+    val coupleHub = CoupleHub()
 
     val usingFirebase: Boolean get() = backend is FirebaseBackend
 }
@@ -36,6 +40,9 @@ object Locator {
         if (!::container.isInitialized) container = AppContainer(context)
         return container
     }
+
+    fun currentOrNull(): AppContainer? =
+        if (::container.isInitialized) container else null
 
     fun setForTesting(c: AppContainer) {
         container = c

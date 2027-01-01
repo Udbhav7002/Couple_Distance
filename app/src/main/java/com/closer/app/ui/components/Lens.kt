@@ -12,6 +12,8 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -20,9 +22,11 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.closer.app.data.AvatarBadge
 import com.closer.app.data.firstInitial
-import com.closer.app.ui.theme.PlusJakarta
+import com.closer.app.ui.theme.CloserThemeDefaults
 import com.closer.app.ui.theme.Palette
+import com.closer.app.ui.theme.PlusJakarta
 
 /** Linear sRGB blend between two colors, used for lens highlights and shadows. */
 internal fun blend(a: Color, b: Color, t: Float): Color = Color(
@@ -33,9 +37,9 @@ internal fun blend(a: Color, b: Color, t: Float): Color = Color(
 )
 
 /**
- * The signature Closer lens: a glossy gradient disc lit from the top-left,
- * a glassy crescent highlight, a crisp rim, and a bold monogram — or a
- * dashed "ghost" ring when a partner hasn't joined yet.
+ * The signature Closer lens: glossy gradient disc lit from the top-left,
+ * glassy crescent highlight, crisp rim, and either a bold monogram or a
+ * cute vector avatar badge — or a dashed "ghost" ring when waiting.
  */
 internal fun DrawScope.drawLens(
     center: Offset,
@@ -43,6 +47,8 @@ internal fun DrawScope.drawLens(
     colorIndex: Int,
     initial: String,
     measurer: TextMeasurer,
+    avatarId: String? = null,
+    isDark: Boolean = true,
     alpha: Float = 1f,
     dimmed: Boolean = false,
     ghost: Boolean = false,
@@ -50,9 +56,12 @@ internal fun DrawScope.drawLens(
     glowStrength: Float = 0f,
 ) {
     if (ghost) {
-        drawCircle(color = Color.White.copy(alpha = 0.045f * alpha), radius = radius, center = center)
+        val fillColor = if (isDark) Color.White.copy(alpha = 0.055f * alpha) else Color(0xFFFFECEA).copy(alpha = alpha)
+        val strokeColor = if (isDark) Color.White.copy(alpha = 0.30f * alpha) else Color(0xFFD69BA8).copy(alpha = alpha)
+        val qColor = if (isDark) Color.White.copy(alpha = 0.44f * alpha) else Color(0xFFB37282).copy(alpha = alpha)
+        drawCircle(color = fillColor, radius = radius, center = center)
         drawCircle(
-            color = Color.White.copy(alpha = 0.30f * alpha),
+            color = strokeColor,
             radius = radius,
             center = center,
             style = Stroke(
@@ -66,7 +75,7 @@ internal fun DrawScope.drawLens(
                 fontFamily = PlusJakarta,
                 fontWeight = FontWeight.Bold,
                 fontSize = (radius * 0.82f).toSp(),
-                color = Color.White.copy(alpha = 0.42f * alpha),
+                color = qColor,
             ),
         )
         drawText(
@@ -81,14 +90,13 @@ internal fun DrawScope.drawLens(
     val end = accent.end
     val contentAlpha = if (dimmed) 0.55f else 1f
 
-    // Soft halo behind the lens
     if (glowColor != null && glowStrength > 0f) {
         val haloRadius = radius * 1.85f
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    glowColor.copy(alpha = 0.40f * glowStrength * alpha),
-                    glowColor.copy(alpha = 0.10f * glowStrength * alpha),
+                    glowColor.copy(alpha = (if (isDark) 0.42f else 0.30f) * glowStrength * alpha),
+                    glowColor.copy(alpha = (if (isDark) 0.12f else 0.08f) * glowStrength * alpha),
                     Color.Transparent,
                 ),
                 center = center,
@@ -99,14 +107,13 @@ internal fun DrawScope.drawLens(
         )
     }
 
-    // Gradient body: lit from the top-left, deepening toward the bottom-right
     drawCircle(
         brush = Brush.radialGradient(
             colorStops = arrayOf(
-                0f to blend(start, Color.White, 0.34f),
+                0f to blend(start, Color.White, 0.38f),
                 0.42f to start,
                 0.82f to end,
-                1f to blend(end, Color.Black, 0.24f),
+                1f to blend(end, Color.Black, if (isDark) 0.22f else 0.12f),
             ),
             center = Offset(center.x - radius * 0.34f, center.y - radius * 0.42f),
             radius = radius * 1.95f,
@@ -118,7 +125,7 @@ internal fun DrawScope.drawLens(
 
     // Glassy crescent highlight
     drawArc(
-        color = Color.White.copy(alpha = 0.26f * contentAlpha * alpha),
+        color = Color.White.copy(alpha = 0.32f * contentAlpha * alpha),
         startAngle = 198f,
         sweepAngle = 72f,
         useCenter = false,
@@ -127,50 +134,65 @@ internal fun DrawScope.drawLens(
         style = Stroke(width = radius * 0.085f, cap = StrokeCap.Round),
     )
 
-    // Crisp rim light
+    // Soft rim light
     drawCircle(
-        color = Color.White.copy(alpha = 0.26f * contentAlpha * alpha),
+        color = Color.White.copy(alpha = (if (isDark) 0.28f else 0.65f) * contentAlpha * alpha),
         radius = radius,
         center = center,
-        style = Stroke(width = (radius * 0.045f).coerceAtLeast(1.2.dp.toPx())),
+        style = Stroke(width = (radius * 0.048f).coerceAtLeast(1.2.dp.toPx())),
     )
 
-    // Monogram with a soft drop shadow
-    val letter = measurer.measure(
-        initial.firstInitial(),
-        TextStyle(
-            fontFamily = PlusJakarta,
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = (radius * 0.86f).toSp(),
-            letterSpacing = (-0.5).sp,
-        ),
-    )
-    val topLeft = Offset(
-        center.x - letter.size.width / 2f,
-        center.y - letter.size.height / 2f - radius * 0.01f,
-    )
-    drawText(
-        textLayoutResult = letter,
-        color = Color.Black.copy(alpha = 0.28f * contentAlpha * alpha),
-        topLeft = topLeft + Offset(0f, radius * 0.045f),
-    )
-    drawText(
-        textLayoutResult = letter,
-        color = Color.White.copy(alpha = 0.97f * contentAlpha * alpha),
-        topLeft = topLeft,
-    )
+    val badge = AvatarBadge.fromId(avatarId)
+    if (badge != null) {
+        drawIntoCanvas { canvas ->
+            AvatarBadgeArt.draw(
+                canvas = canvas.nativeCanvas,
+                badge = badge,
+                cx = center.x,
+                cy = center.y + radius * 0.03f,
+                radius = radius * 0.88f,
+                alpha = (255 * contentAlpha * alpha).toInt().coerceIn(0, 255),
+            )
+        }
+    } else {
+        val letter = measurer.measure(
+            initial.firstInitial(),
+            TextStyle(
+                fontFamily = PlusJakarta,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = (radius * 0.86f).toSp(),
+                letterSpacing = (-0.5).sp,
+            ),
+        )
+        val topLeft = Offset(
+            center.x - letter.size.width / 2f,
+            center.y - letter.size.height / 2f - radius * 0.01f,
+        )
+        drawText(
+            textLayoutResult = letter,
+            color = Color.Black.copy(alpha = 0.22f * contentAlpha * alpha),
+            topLeft = topLeft + Offset(0f, radius * 0.04f),
+        )
+        drawText(
+            textLayoutResult = letter,
+            color = Color.White.copy(alpha = 0.98f * contentAlpha * alpha),
+            topLeft = topLeft,
+        )
+    }
 }
 
-/** Avatar lens used in lists, headers and the settings sheet. */
+/** Avatar lens used in lists, headers, onboarding and settings. */
 @Composable
 fun LensAvatar(
     initial: String,
     colorIndex: Int,
     modifier: Modifier = Modifier,
+    avatarId: String? = null,
     size: Dp = 46.dp,
     dimmed: Boolean = false,
     glow: Boolean = false,
 ) {
+    val c = CloserThemeDefaults.colors
     val measurer = rememberTextMeasurer()
     Canvas(modifier.size(size)) {
         val radius = this.size.minDimension / 2f
@@ -181,6 +203,8 @@ fun LensAvatar(
             colorIndex = colorIndex,
             initial = initial,
             measurer = measurer,
+            avatarId = avatarId,
+            isDark = c.isDark,
             dimmed = dimmed,
             glowColor = if (glow) Palette.accent(colorIndex).start else null,
             glowStrength = if (glow) 0.85f else 0f,

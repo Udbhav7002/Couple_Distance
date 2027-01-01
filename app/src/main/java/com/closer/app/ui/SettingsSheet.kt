@@ -7,8 +7,11 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,10 +33,15 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -66,7 +74,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.closer.app.backend.AuthState
+import com.closer.app.data.AppThemeMode
 import com.closer.app.location.DistanceMath
+import com.closer.app.ui.components.AvatarBadgePicker
 import com.closer.app.ui.components.CircleIconButton
 import com.closer.app.ui.components.CloserCard
 import com.closer.app.ui.components.CloserSwitch
@@ -79,7 +90,7 @@ import com.closer.app.ui.components.GlowButton
 import com.closer.app.ui.components.LensAvatar
 import com.closer.app.ui.components.SegmentedOptions
 import com.closer.app.ui.components.SpectaclesVisual
-import com.closer.app.ui.theme.CloserColors
+import com.closer.app.ui.theme.CloserThemeDefaults
 import com.closer.app.ui.theme.Palette
 
 private val QUIET_OPTIONS = listOf(
@@ -88,30 +99,45 @@ private val QUIET_OPTIONS = listOf(
     (22 to 8) to "22–8",
 )
 
-/**
- * Settings presented as a calm, dimmed sheet: your identity, the home-screen
- * widget, nearby alerts and the unpair escape hatch. Mirrors every original
- * ViewModel call while adding a live widget preview and dirty-state saving.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
+fun SettingsSheet(
+    vm: AppViewModel,
+    onOpenDiagnostics: () -> Unit = {},
+    onDismiss: () -> Unit,
+) {
+    val c = CloserThemeDefaults.colors
     val name by vm.myName.collectAsState()
     val color by vm.myColorIndex.collectAsState()
+    val avatarId by vm.myAvatarId.collectAsState()
+    val themeMode by vm.themeMode.collectAsState()
+    val authState by vm.authState.collectAsState()
     val nearAlerts by vm.nearAlerts.collectAsState()
     val quietFrom by vm.quietFrom.collectAsState()
     val quietTo by vm.quietTo.collectAsState()
     val couple by vm.couple.collectAsState()
+    val health by vm.connectionHealth.collectAsState()
 
     var editName by remember { mutableStateOf(name) }
     var editColor by remember { mutableIntStateOf(color) }
+    var editAvatar by remember { mutableStateOf(avatarId) }
     var confirmUnpair by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+
     val error by vm.lastError.collectAsState()
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val dirty = editName.trim() != name || editColor != color
+    val dirty = editName.trim() != name || editColor != color || editAvatar != avatarId
+    androidx.compose.runtime.LaunchedEffect(name, color, avatarId) {
+        if (!dirty) {
+            editName = name
+            editColor = color
+            editAvatar = avatarId
+        }
+    }
     val accent = Palette.accent(editColor)
 
     val saveProfile: () -> Unit = {
@@ -120,7 +146,7 @@ fun SettingsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
             keyboard?.hide()
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             editName = cleanName
-            vm.updateProfile(cleanName, editColor)
+            vm.updateProfile(cleanName, editColor, editAvatar)
             Toast.makeText(context, "Profile saved", Toast.LENGTH_SHORT).show()
         }
     }
@@ -128,8 +154,8 @@ fun SettingsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF0B0D13),
-        contentColor = CloserColors.TextPrimary,
+        containerColor = c.sheet,
+        contentColor = c.textPrimary,
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
         tonalElevation = 0.dp,
         dragHandle = null,
@@ -140,43 +166,66 @@ fun SettingsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                 .fillMaxWidth()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 26.dp),
+                .imePadding(),
         ) {
-            SheetHandle()
-            Spacer(Modifier.height(10.dp))
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Settings",
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = (-0.7).sp,
-                        color = CloserColors.TextPrimary,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = "Make Closer feel like yours",
-                        fontSize = 13.sp,
-                        color = CloserColors.TextSecondary,
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                    Box(
+                        modifier = Modifier
+                            .width(42.dp)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(c.strokeStrong),
                     )
                 }
-                CircleIconButton(
-                    icon = Icons.Rounded.Close,
-                    contentDescription = "Close settings",
-                    onClick = onDismiss,
-                    size = 42.dp,
-                    iconSize = 19.dp,
+                Spacer(Modifier.height(10.dp))
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Settings", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.7).sp, color = c.textPrimary)
+                        Spacer(Modifier.height(2.dp))
+                        Text("Make Closer feel like yours", fontSize = 13.sp, color = c.textSecondary)
+                    }
+                    CircleIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = "Close settings",
+                        onClick = onDismiss,
+                        size = 42.dp,
+                        iconSize = 19.dp,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 6.dp, bottom = 26.dp),
+            ) {
+
+            // ---- Appearance / Dual Theme ----
+            Eyebrow("Appearance", color = c.textTertiary, modifier = Modifier.padding(start = 4.dp))
+            Spacer(Modifier.height(9.dp))
+            CloserCard(modifier = Modifier.fillMaxWidth(), contentPadding = 16.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconTile(icon = Icons.Rounded.Palette, tint = c.roseSoft, size = 38.dp, iconSize = 19.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Theme & widget style", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
+                        Text("Syncs Blush light or Afterglow dark across app & widgets", fontSize = 12.sp, color = c.textSecondary, lineHeight = 16.sp)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                SegmentedOptions(
+                    options = AppThemeMode.entries.map { it to it.label },
+                    selected = themeMode,
+                    onSelect = { vm.setThemeMode(it) },
+                    accent = c.roseDeep,
                 )
             }
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(18.dp))
 
             // ---- Widget card with live preview ----
             val partner = couple?.partner
@@ -188,36 +237,21 @@ fun SettingsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
             val radius = couple?.radiusM ?: 200
             CloserCard(modifier = Modifier.fillMaxWidth(), accent = true, contentPadding = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconTile(
-                        icon = Icons.Rounded.Widgets,
-                        tint = CloserColors.RoseSoft,
-                        size = 38.dp,
-                        iconSize = 19.dp,
-                    )
+                    IconTile(icon = Icons.Rounded.Widgets, tint = c.roseSoft, size = 38.dp, iconSize = 19.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Home screen widget",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = CloserColors.TextPrimary,
-                        )
-                        Spacer(Modifier.height(1.dp))
-                        Text(
-                            text = "Your spectacles, always a glance away",
-                            fontSize = 12.sp,
-                            color = CloserColors.TextSecondary,
-                        )
+                        Text("Home screen widget", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
+                        Text("Matches your chosen theme automatically", fontSize = 12.sp, color = c.textSecondary)
                     }
                 }
                 Spacer(Modifier.height(14.dp))
-                val previewShape = RoundedCornerShape(20.dp)
+                val previewShape = RoundedCornerShape(22.dp)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(previewShape)
-                        .background(Brush.verticalGradient(listOf(Color(0xFF191D2A), Color(0xFF0C0E15))))
-                        .border(1.dp, CloserColors.Stroke, previewShape)
+                        .background(Brush.verticalGradient(listOf(c.heroTop, c.heroBottom)))
+                        .border(1.dp, c.stroke, previewShape)
                         .padding(vertical = 8.dp),
                 ) {
                     SpectaclesVisual(
@@ -225,6 +259,10 @@ fun SettingsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                         partnerInitial = partner?.initial ?: "?",
                         myColorIndex = editColor,
                         partnerColorIndex = partner?.colorIndex ?: 5,
+                        myAvatarId = editAvatar,
+                        partnerAvatarId = partner?.avatarId,
+                        partnerBatteryPct = partner?.battery,
+                        partnerIsCharging = partner?.charging,
                         distanceText = distance?.let { DistanceMath.formatDistance(it) } ?: "no fix",
                         nearby = distance != null && distance <= radius,
                         refreshing = false,
@@ -233,9 +271,7 @@ fun SettingsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                         myLabel = "You",
                         partnerLabel = partner?.name?.ifBlank { "Partner" } ?: "Your partner",
                         partnerDimmed = partner != null && !partner.sharingOn,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(120.dp),
+                        modifier = Modifier.fillMaxWidth().height(120.dp),
                     )
                 }
                 Spacer(Modifier.height(14.dp))
@@ -244,50 +280,27 @@ fun SettingsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         if (!vm.pinWidget()) {
-                            Toast.makeText(
-                                context,
-                                "This launcher doesn't support pinning widgets",
-                                Toast.LENGTH_SHORT,
-                            ).show()
+                            Toast.makeText(context, "This launcher doesn't support pinning widgets", Toast.LENGTH_SHORT).show()
                         }
                     },
                     icon = Icons.Rounded.Widgets,
                     height = 50.dp,
-                    tint = CloserColors.RoseSoft,
+                    tint = c.roseSoft,
                 )
             }
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(22.dp))
 
             // ---- Profile card ----
-            Eyebrow("Your profile", color = CloserColors.TextTertiary, modifier = Modifier.padding(start = 4.dp))
+            Eyebrow("Your profile", color = c.textTertiary, modifier = Modifier.padding(start = 4.dp))
             Spacer(Modifier.height(9.dp))
             CloserCard(modifier = Modifier.fillMaxWidth(), contentPadding = 18.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    LensAvatar(
-                        initial = editName.ifBlank { "?" },
-                        colorIndex = editColor,
-                        size = 52.dp,
-                        glow = true,
-                    )
+                    LensAvatar(initial = editName.ifBlank { "?" }, colorIndex = editColor, avatarId = editAvatar, size = 52.dp, glow = true)
                     Spacer(Modifier.width(13.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = editName.ifBlank { "Your name" },
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = CloserColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "${accent.name} lenses · how your partner sees you",
-                            fontSize = 12.sp,
-                            color = CloserColors.TextTertiary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Text(editName.ifBlank { "Your name" }, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = c.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${accent.name} lenses · how your partner sees you", fontSize = 12.sp, color = c.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -304,30 +317,11 @@ fun SettingsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                     keyboardActions = KeyboardActions(onDone = { if (dirty) saveProfile() }),
                 )
                 Spacer(Modifier.height(16.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Lens color",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = CloserColors.TextSecondary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(Brush.linearGradient(listOf(accent.start, accent.end))),
-                    )
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Lens color", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.textSecondary, modifier = Modifier.weight(1f))
+                    Box(modifier = Modifier.size(8.dp).clip(RoundedCornerShape(50)).background(Brush.linearGradient(listOf(accent.start, accent.end))))
                     Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = accent.name,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = CloserColors.TextPrimary,
-                    )
+                    Text(accent.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
                 }
                 Spacer(Modifier.height(10.dp))
                 ColorSwatchRow(
@@ -337,6 +331,15 @@ fun SettingsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                         if (error != null) vm.clearError()
                     },
                     maxSwatchSize = 42.dp,
+                )
+                Spacer(Modifier.height(16.dp))
+                Text("Lens badge", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.textSecondary)
+                Spacer(Modifier.height(10.dp))
+                AvatarBadgePicker(
+                    name = editName,
+                    colorIndex = editColor,
+                    selectedAvatarId = editAvatar,
+                    onSelect = { editAvatar = it },
                 )
                 Spacer(Modifier.height(18.dp))
                 GlowButton(
@@ -351,28 +354,26 @@ fun SettingsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                     enter = fadeIn(tween(180)) + expandVertically(tween(220)),
                     exit = fadeOut(tween(120)) + shrinkVertically(tween(160)),
                 ) {
-                    Column {
-                        Spacer(Modifier.height(10.dp))
-                        val message = error.orEmpty()
-                        if (message.isNotEmpty()) {
+                    val message = error.orEmpty()
+                    if (message.isNotEmpty()) {
+                        Column {
+                            Spacer(Modifier.height(10.dp))
                             Text(
                                 text = message,
-                                color = CloserColors.DangerSoft,
+                                color = c.dangerSoft,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .semantics { liveRegion = LiveRegionMode.Polite },
+                                modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
                             )
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(22.dp))
 
-            // ---- Alerts & quiet hours ----
-            Eyebrow("Alerts & quiet hours", color = CloserColors.TextTertiary, modifier = Modifier.padding(start = 4.dp))
+            // ---- Alerts & diagnostics ----
+            Eyebrow("Alerts & reliability", color = c.textTertiary, modifier = Modifier.padding(start = 4.dp))
             Spacer(Modifier.height(9.dp))
             CloserCard(modifier = Modifier.fillMaxWidth(), contentPadding = 18.dp) {
                 Row(
@@ -388,153 +389,196 @@ fun SettingsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                             },
                         ),
                 ) {
-                    IconTile(
-                        icon = Icons.Rounded.NotificationsActive,
-                        tint = CloserColors.RoseSoft,
-                        size = 38.dp,
-                        iconSize = 19.dp,
-                    )
+                    IconTile(icon = Icons.Rounded.NotificationsActive, tint = c.roseSoft, size = 38.dp, iconSize = 19.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Nearby alerts",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = CloserColors.TextPrimary,
-                        )
-                        Spacer(Modifier.height(1.dp))
-                        Text(
-                            text = "A gentle nudge when you're close",
-                            fontSize = 12.sp,
-                            color = CloserColors.TextSecondary,
-                            lineHeight = 16.sp,
-                        )
+                        Text("Nearby alerts", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
+                        Text("A sweet nudge when you're close", fontSize = 12.sp, color = c.textSecondary)
                     }
                     Spacer(Modifier.width(10.dp))
                     CloserSwitch(checked = nearAlerts, onCheckedChange = null)
                 }
 
-                AnimatedVisibility(
-                    visible = nearAlerts,
-                    enter = fadeIn(tween(200)) + expandVertically(tween(260)),
-                    exit = fadeOut(tween(140)) + shrinkVertically(tween(200)),
-                ) {
+                AnimatedVisibility(visible = nearAlerts) {
                     Column {
                         Spacer(Modifier.height(16.dp))
                         RowDivider()
                         Spacer(Modifier.height(16.dp))
-                        Text(
-                            text = "Quiet hours",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = CloserColors.TextPrimary,
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = "Silence nearby alerts while you sleep.",
-                            fontSize = 12.sp,
-                            color = CloserColors.TextSecondary,
-                        )
+                        Text("Quiet hours", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
+                        Text("Silence nudges and nearby alerts while you sleep.", fontSize = 12.sp, color = c.textSecondary)
                         Spacer(Modifier.height(12.dp))
                         SegmentedOptions(
                             options = QUIET_OPTIONS,
                             selected = quietFrom to quietTo,
                             onSelect = { (from, to) -> vm.setQuietHours(from, to) },
-                            accent = CloserColors.RoseDeep,
+                            accent = c.roseDeep,
                         )
                     }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                RowDivider()
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = LocalIndication.current,
+                            onClick = onOpenDiagnostics,
+                        )
+                        .padding(vertical = 6.dp),
+                ) {
+                    IconTile(icon = Icons.Rounded.HealthAndSafety, tint = c.mint, size = 38.dp, iconSize = 19.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Connection diagnostics", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
+                        Text("${health.overall.label} · ${health.linkState.label}", fontSize = 12.sp, color = c.textSecondary)
+                    }
+                    Text("Open", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.roseSoft)
                 }
             }
 
             Spacer(Modifier.height(22.dp))
 
-            // ---- Unpair ----
-            if (confirmUnpair) {
-                val dangerShape = RoundedCornerShape(24.dp)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(dangerShape)
-                        .background(Brush.verticalGradient(listOf(Color(0xFF241317), Color(0xFF120C0F))))
-                        .border(1.dp, CloserColors.Danger.copy(alpha = 0.42f), dangerShape)
-                        .padding(18.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconTile(
-                            icon = Icons.Rounded.WarningAmber,
-                            tint = CloserColors.DangerSoft,
-                            size = 38.dp,
-                            iconSize = 19.dp,
-                        )
-                        Spacer(Modifier.width(12.dp))
+            // ---- Account hygiene: Sign out, Unpair, Delete account ----
+            Eyebrow("Account", color = c.textTertiary, modifier = Modifier.padding(start = 4.dp))
+            Spacer(Modifier.height(9.dp))
+            CloserCard(modifier = Modifier.fillMaxWidth(), contentPadding = 16.dp) {
+                val signedInUser = (authState as? AuthState.SignedIn)?.user
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconTile(icon = Icons.Rounded.AccountCircle, tint = c.violetSoft, size = 38.dp, iconSize = 20.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Unpair with your partner?",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = CloserColors.DangerSoft,
+                            text = signedInUser?.email ?: "Ready on this phone",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "This removes the pairing link from this phone. You'll need a new code to connect again, and your widget will reset.",
-                        fontSize = 13.sp,
-                        color = CloserColors.TextSecondary,
-                        lineHeight = 19.sp,
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FrostedButton(
-                            text = "Cancel",
-                            onClick = { confirmUnpair = false },
-                            modifier = Modifier.weight(1f),
-                            height = 50.dp,
-                        )
-                        GlowButton(
-                            text = "Unpair",
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                vm.unpair()
-                                onDismiss()
-                            },
-                            modifier = Modifier.weight(1f),
-                            height = 50.dp,
-                            gradient = Brush.linearGradient(
-                                listOf(Color(0xFFE5484D), Color(0xFFBE2F35)),
-                            ),
+                        Text(
+                            text = signedInUser?.provider?.label?.let { "Signed in with $it" }
+                                ?: if (vm.firebaseAvailable) "Sign in to back up your pair" else "Just you and your partner · No account needed",
+                            fontSize = 12.sp,
+                            color = c.textSecondary,
                         )
                     }
                 }
-            } else {
-                GhostButton(
-                    text = "Unpair couple…",
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        confirmUnpair = true
+                Spacer(Modifier.height(14.dp))
+                FrostedButton(
+                    text = when {
+                        signedInUser != null -> "Sign out"
+                        vm.firebaseAvailable -> "Sign in"
+                        else -> "Back to welcome"
                     },
-                    icon = Icons.Rounded.DeleteOutline,
-                    contentColor = CloserColors.DangerSoft,
-                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        if (signedInUser != null) vm.signOut() else vm.openSignInFromGuest()
+                        onDismiss()
+                    },
+                    icon = Icons.AutoMirrored.Rounded.Logout,
+                    height = 48.dp,
                 )
             }
 
             Spacer(Modifier.height(16.dp))
+
+            if (confirmUnpair) {
+                ConfirmDangerCard(
+                    title = "Unpair with your partner?",
+                    body = "This removes your pairing link on this phone and resets the widget. You'll need a new code to link again.",
+                    confirmLabel = "Unpair",
+                    busy = false,
+                    onCancel = { confirmUnpair = false },
+                    onConfirm = {
+                        vm.unpair()
+                        onDismiss()
+                    },
+                )
+            } else {
+                GhostButton(
+                    text = "Unpair couple…",
+                    onClick = { confirmUnpair = true; confirmDelete = false },
+                    icon = Icons.Rounded.DeleteOutline,
+                    contentColor = c.dangerSoft,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            if (confirmDelete) {
+                ConfirmDangerCard(
+                    title = "Delete your account?",
+                    body = "Removes your account, profile, and pairing data permanently. You may need to sign in again first for security.",
+                    confirmLabel = "Delete forever",
+                    busy = deleting,
+                    onCancel = { confirmDelete = false },
+                    onConfirm = {
+                        deleting = true
+                        vm.deleteAccount { ok ->
+                            deleting = false
+                            if (ok) onDismiss()
+                        }
+                    },
+                )
+            } else {
+                GhostButton(
+                    text = "Delete account…",
+                    onClick = { confirmDelete = true; confirmUnpair = false },
+                    icon = Icons.Rounded.DeleteForever,
+                    contentColor = c.dangerSoft,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
             TrustFooter()
+            }
         }
     }
 }
 
 @Composable
-private fun SheetHandle() {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center,
+private fun ConfirmDangerCard(
+    title: String,
+    body: String,
+    confirmLabel: String,
+    busy: Boolean,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val c = CloserThemeDefaults.colors
+    val shape = RoundedCornerShape(24.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(c.dangerSurfaceTop, c.dangerSurfaceBottom)))
+            .border(1.dp, c.danger.copy(alpha = 0.42f), shape)
+            .padding(18.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .width(42.dp)
-                .height(5.dp)
-                .clip(RoundedCornerShape(50))
-                .background(Color.White.copy(alpha = 0.18f)),
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconTile(icon = Icons.Rounded.WarningAmber, tint = c.dangerSoft, size = 38.dp, iconSize = 19.dp)
+            Spacer(Modifier.width(12.dp))
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = c.dangerSoft)
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(body, fontSize = 13.sp, color = c.textSecondary, lineHeight = 19.sp)
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FrostedButton(text = "Cancel", onClick = onCancel, modifier = Modifier.weight(1f), height = 48.dp)
+            GlowButton(
+                text = confirmLabel,
+                onClick = onConfirm,
+                loading = busy,
+                modifier = Modifier.weight(1f),
+                height = 48.dp,
+                gradient = Brush.linearGradient(listOf(c.danger, c.dangerSoft)),
+            )
+        }
     }
 }
